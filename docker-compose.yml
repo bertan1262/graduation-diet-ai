@@ -48,8 +48,8 @@ services:
     container_name: diet_ai_ai_service
     restart: on-failure
     environment:
-      PORT: 8001
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-your_gemini_api_key}
+          PORT: 8001
+          OLLAMA_HOST: http://host.docker.internal:11434
     ports:
       - "8001:8001"
 

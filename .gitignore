@@ -51,3 +51,5 @@ yarn-error.log*
 
 # Presentation and Pitch Assets (Local only)
 presentation/
+
+docker-compose.override.yml
