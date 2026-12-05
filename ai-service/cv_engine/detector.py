@@ -67,7 +67,7 @@ class FoodDetectorEngine:
             model=MODEL,
             messages=[{"role": "user", "content": self.prompt, "images": [resim]}],
             format=_Tespit.model_json_schema(),
-            options={"temperature": 0},
+            options={"temperature": 0, "num_ctx": 8192},
             think=False,
         )
         tespit = _Tespit.model_validate_json(cevap.message.content)
