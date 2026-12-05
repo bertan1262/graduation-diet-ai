@@ -1,28 +1,50 @@
+from typing import Any, Dict, List, Optional
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
+
 from chatbot.guardrails import DietaryChatbotService
 from cv_engine.detector import FoodDetectorEngine
 
 app = FastAPI(
     title="DietAI - AI & CV Service",
-    description="Microservice for Computer Vision Food Recognition & Guardrailed LLM Chatbot",
-    version="1.0.0"
+    description="Local LLM (Ollama) chatbot and food recognition service",
+    version="1.1.0",
 )
 
 chatbot_service = DietaryChatbotService()
 cv_engine = FoodDetectorEngine()
 
+
+# ---- Gelen isteklerin şekli (backend'in gönderdiği JSON) ----
 class DetectFoodRequest(BaseModel):
     image_base64: str
+    meal_type: Optional[str] = None
+    request_id: Optional[str] = None
+
+
+class ChatMessage(BaseModel):
+    role: str      # "user" veya "assistant"
+    content: str
+
 
 class ChatbotRequest(BaseModel):
-    prompt: str
+    request_id: Optional[str] = None
+    session_id: Optional[str] = None
+    user_id: Optional[int] = None
+    system_prompt: Optional[str] = None
+    messages: List[ChatMessage] = []
+    prompt: Optional[str] = None
     user_context: Optional[Dict[str, Any]] = None
+    safety: Optional[Dict[str, Any]] = None
+    options: Optional[Dict[str, Any]] = None
 
+
+# ---- Kapılar ----
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "ai-service"}
+
 
 @app.post("/api/v1/cv/detect")
 def detect_food(payload: DetectFoodRequest):
@@ -30,11 +52,21 @@ def detect_food(payload: DetectFoodRequest):
         raise HTTPException(status_code=400, detail="image_base64 is required")
     return cv_engine.analyze_image(payload.image_base64)
 
+
 @app.post("/api/v1/llm/chat")
 async def chat_with_advisor(payload: ChatbotRequest):
-    if not payload.prompt:
-        raise HTTPException(status_code=400, detail="prompt cannot be empty")
-    return await chatbot_service.generate_response(payload.prompt, payload.user_context)
+    messages = [m.model_dump() for m in payload.messages]
+    # Backend geçmiş göndermezse sadece prompt'u kullan
+    if not messages and payload.prompt:
+        messages = [{"role": "user", "content": payload.prompt}]
+    if not messages:
+        raise HTTPException(status_code=400, detail="messages or prompt is required")
+    return await chatbot_service.generate_response(
+        messages=messages,
+        system_prompt=payload.system_prompt,
+        options=payload.options,
+    )
+
 
 if __name__ == "__main__":
     import uvicorn
