@@ -1,4 +1,5 @@
 import base64
+import os
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -6,7 +7,7 @@ from typing import Any, Dict, Optional
 import ollama
 from pydantic import BaseModel
 
-MODEL = "gemma4:12b"
+MODEL = os.getenv("VISION_MODEL", "gemma4:12b")
 DB_PATH = Path(__file__).parent / "nutrition_db.json"
 
 

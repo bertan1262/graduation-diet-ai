@@ -50,6 +50,7 @@ services:
     environment:
           PORT: 8001
           OLLAMA_HOST: http://host.docker.internal:11434
+          VISION_MODEL: ${VISION_MODEL:-gemma4:12b}
     ports:
       - "8001:8001"
 
