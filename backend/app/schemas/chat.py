@@ -6,7 +6,7 @@ Field names intentionally mirror the mobile app's TypeScript types
 which is why some fields are camelCase.
 """
 
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -93,3 +93,48 @@ class ChatHistoryResponse(BaseModel):
 
 class ChatDeleteResponse(BaseModel):
     deleted_turns: int
+
+
+class MenuPolishRequest(BaseModel):
+    meal_matrix: Dict[str, Dict[str, float]] = Field(
+        ...,
+        description="6-slot exchange matrix (breakfast, snack1, lunch, snack2, dinner, snack3)",
+    )
+    slot_id: Optional[Literal["breakfast", "snack1", "lunch", "snack2", "dinner", "snack3"]] = Field(
+        default=None,
+        description="Optional single meal slot to regenerate; omit to polish the full day",
+    )
+    target_kcal: Optional[float] = None
+    gender: Optional[Literal["male", "female"]] = None
+    age: Optional[int] = Field(default=None, gt=0, le=120)
+    clinical_risks: Optional[Dict[str, bool]] = None
+    custom_style_note: Optional[str] = Field(default=None, max_length=500)
+
+
+class MenuPolishResponse(BaseModel):
+    meals: Dict[str, List[str]]
+    suggested_notes: Optional[str] = None
+    model: str
+    ai_available: bool = True
+
+
+class ExtractProfileRequest(BaseModel):
+    text: str = Field(..., min_length=3, max_length=1000)
+
+
+class ExtractProfileResponse(BaseModel):
+    full_name: Optional[str] = None
+    gender: Optional[Literal["male", "female"]] = None
+    age: Optional[int] = None
+    weight_kg: Optional[float] = None
+    height_cm: Optional[float] = None
+    activity_factor: Optional[float] = None
+    goal: Optional[Literal["weight_loss", "muscle_gain", "maintenance"]] = None
+    has_diabetes: bool = False
+    has_cholesterol: bool = False
+    has_hypertension: bool = False
+    has_b12_deficiency: bool = False
+    has_iron_deficiency: bool = False
+    has_magnesium_deficiency: bool = False
+    model: str = "regex-fallback"
+    ai_available: bool = True

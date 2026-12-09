@@ -1,8 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.v1.api import api_router
 from app.core.config import settings
@@ -57,6 +60,21 @@ app.add_middleware(
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
+# Optional same-origin mount for the unified /web SPA (built via `cd web && npm run build`)
+_WEB_DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "dist"
+if (_WEB_DIST_DIR / "index.html").is_file():
+    _assets_dir = _WEB_DIST_DIR / "assets"
+    if _assets_dir.is_dir():
+        app.mount("/app/assets", StaticFiles(directory=str(_assets_dir)), name="web-assets")
+
+    @app.get("/app/{full_path:path}", include_in_schema=False)
+    @app.get("/app", include_in_schema=False)
+    def serve_web_app(full_path: str = ""):
+        candidate = (_WEB_DIST_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and str(candidate).startswith(str(_WEB_DIST_DIR.resolve())):
+            return FileResponse(candidate)
+        return FileResponse(_WEB_DIST_DIR / "index.html")
+
 
 @app.get("/")
 def root():
@@ -64,6 +82,7 @@ def root():
         "message": "Welcome to DietAI API",
         "docs": f"{settings.API_V1_STR}/docs",
         "health": f"{settings.API_V1_STR}/health",
+        "web_app": "/app" if (_WEB_DIST_DIR / "index.html").is_file() else None,
     }
 
 

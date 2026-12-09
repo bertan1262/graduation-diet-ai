@@ -21,7 +21,39 @@ def calculate_metrics(req: BMRCalculationRequest) -> dict:
         sports_days_per_week=req.sports_days_per_week,
         goal=req.goal,
         calculation_basis=req.calculation_basis,
+        clinical_risks={
+            "diabetes": req.has_diabetes,
+            "cholesterol": req.has_cholesterol,
+            "hypertension": req.has_hypertension,
+            "b12": req.has_b12_deficiency,
+            "iron": req.has_iron_deficiency,
+            "magnesium": req.has_magnesium_deficiency,
+        },
     )
+
+
+_PROFILE_METRIC_COLUMNS = {
+    "bmi",
+    "is_obese",
+    "bmr_formula_used",
+    "bmr",
+    "tdee",
+    "activity_level",
+    "activity_factor",
+    "ideal_bmi_for_age",
+    "ideal_weight_kg",
+    "ideal_bmr",
+    "ideal_tdee",
+    "adjusted_weight_kg",
+    "practical_bmr",
+    "practical_tdee",
+    "recommended_water_ml",
+    "calculation_basis",
+    "target_calories",
+    "recommended_protein_g",
+    "recommended_carbs_g",
+    "recommended_fat_g",
+}
 
 
 def upsert_profile(
@@ -61,10 +93,14 @@ def upsert_profile(
     profile.has_diabetes = req.has_diabetes
     profile.has_cholesterol = req.has_cholesterol
     profile.has_hypertension = req.has_hypertension
+    profile.has_b12_deficiency = req.has_b12_deficiency
+    profile.has_iron_deficiency = req.has_iron_deficiency
+    profile.has_magnesium_deficiency = req.has_magnesium_deficiency
 
-    # Calculated fields (keys match the UserProfile columns 1:1)
+    # Calculated fields (only persist columns that exist on UserProfile)
     for key, value in metrics.items():
-        setattr(profile, key, value)
+        if key in _PROFILE_METRIC_COLUMNS:
+            setattr(profile, key, value)
 
     user.is_onboarded = True
     db.commit()

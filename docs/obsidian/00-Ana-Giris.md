@@ -25,6 +25,7 @@ Bu klasör, **DietAI Yapay Zekâ Destekli Diyet ve Beslenme Yönetimi** bitirme 
 ### 2. Mimari Kararlar ve Teknoloji Analizleri
 * [[03-Flutter-vs-ReactNative-Analizi]]: Ekip donanım kısıtlarına (1 Windows, 2 Mac) göre Flutter ile React Native (Expo) karşılaştırması ve sıfır-Mac iOS test stratejisi (Expo Go).
 * [[05-Sistem-Mimarisi-ve-Veri-Akisi]]: İstemci-Sunucu mimarisi, mobil-backend-AI arasındaki uçtan uca Mermaid sequence veri akışı ve etik güvenlik sınırları (guardrails).
+* [[09-Klinik-Hesaplama-Web-Test-ve-Xcode-iOS-Rehberi]]: `diet_app` klinik hesaplama ve sohbet motoru entegrasyonu, mobil uyumlu `/web` test konsolu ve Expo Go'suz Xcode USB iOS derleme rehberi.
 
 ### 3. Mobil Geliştirme (Bertan Beyal)
 * [[04-Mobil-Gelistirici-Yapim-Plani-Bertan]]: Bertan için A'dan Z'ye hazırlanmış 5 aşamalı sprint planı, ekran akışları, `expo-camera` entegrasyonu, porsiyon düzeltme modalı ve Zustand durum yönetimi.

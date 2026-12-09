@@ -301,3 +301,85 @@ def test_ai_service_down_falls_back_cleanly(client: TestClient, monkeypatch: pyt
     body = res.json()
     assert body["ai_available"] is False
     assert body["model"] == "offline-fallback"
+
+
+def test_diet_app_catalog_exchanges_distribution_and_chat_tools(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    # 1. GET /nutrition/foods catalog
+    cat_res = client.get("/api/v1/nutrition/foods")
+    assert cat_res.status_code == 200
+    catalog = cat_res.json()
+    assert len(catalog["foods"]) == 9
+    assert len(catalog["meal_slots"]) == 6
+    assert len(catalog["calorie_presets"]) == 7
+    assert len(catalog["clinical_risks"]) == 6
+
+    # 2. Obese 66y clinical BMR calculation (Adjusted Weight + Practical BMR + 65+ Ideal BMI)
+    bmr_res = client.post(
+        "/api/v1/nutrition/calculate-bmr",
+        json={
+            "weight_kg": 95,
+            "height_cm": 165,
+            "age": 66,
+            "gender": "female",
+            "activity_factor": 1.2,
+            "calculation_basis": "adjusted",
+            "has_iron_deficiency": True,
+            "has_b12_deficiency": True,
+        },
+    )
+    assert bmr_res.status_code == 200
+    bmr = bmr_res.json()
+    assert bmr["is_obese"] is True
+    assert bmr["ideal_bmi_for_age"] == 26
+    assert bmr["adjusted_weight_kg"] is not None
+    assert bmr["practical_bmr"] > 0
+    assert bmr["recommended_water_ml"] == 3325
+    assert len(bmr["clinical_risk_notes"]) == 2
+
+    # 3. Calculate exchanges with clinical warnings & auto-distribute across 6 meal slots
+    counts = catalog["calorie_presets"][2]["exchange_counts"]  # 1500 kcal
+    ex_res = client.post(
+        "/api/v1/nutrition/calculate-exchanges",
+        json={"exchange_counts": counts, "clinical_risks": {"iron": True}, "target_kcal": 1500},
+    )
+    assert ex_res.status_code == 200
+    assert len(ex_res.json()["warnings"]) >= 2
+
+    dist_res = client.post(
+        "/api/v1/nutrition/distribute-meals",
+        json={"exchange_counts": counts, "auto_distribute": True},
+    )
+    assert dist_res.status_code == 200
+    dist = dist_res.json()
+    assert dist["remaining_pool"] == {}
+    assert len(dist["slots"]) == 6
+
+    # 4. Polish menu & extract profile (test deterministic fallback when AI is unreachable)
+    async def fail_ai(payload: Dict[str, Any]) -> ChatCompletion:
+        raise AIServiceError("offline")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fail_ai)
+
+    pol_res = client.post(
+        "/api/v1/chat/polish-menu",
+        json={"meal_matrix": dist["meal_matrix"], "clinical_risks": {"iron": True}},
+    )
+    assert pol_res.status_code == 200
+    pol = pol_res.json()
+    assert len(pol["meals"]["breakfast"]) > 0
+    assert pol["ai_available"] is False
+
+    ext_res = client.post(
+        "/api/v1/chat/extract-profile",
+        json={"text": "Kadın, 28 yaş, 65 kg, 168 cm, haftada 3 gün spor, B12 ve demir eksikliği var"},
+    )
+    assert ext_res.status_code == 200
+    ext = ext_res.json()
+    assert ext["gender"] == "female"
+    assert ext["age"] == 28
+    assert ext["weight_kg"] == 65.0
+    assert ext["height_cm"] == 168.0
+    assert ext["has_b12_deficiency"] is True
+    assert ext["has_iron_deficiency"] is True

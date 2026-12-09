@@ -1,5 +1,5 @@
 from typing import Generator, Optional
-from sqlalchemy import create_engine # type: ignore
+from sqlalchemy import create_engine, inspect, text # type: ignore
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker # type: ignore
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase # type: ignore
 from beanie import init_beanie # type: ignore
@@ -64,12 +64,42 @@ def get_db() -> Generator[Session, None, None]:
 get_session = get_db
 
 
+def _ensure_profile_columns() -> None:
+    """
+    Idempotently adds newly introduced clinical columns to existing `user_profiles`
+    tables so existing Docker/local PostgreSQL volumes upgrade without losing data.
+    """
+    inspector = inspect(engine)
+    if not inspector.has_table("user_profiles"):
+        return
+
+    existing = {col["name"] for col in inspector.get_columns("user_profiles")}
+    migrations = {
+        "has_b12_deficiency": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "has_iron_deficiency": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "has_magnesium_deficiency": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "is_obese": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "adjusted_weight_kg": "DOUBLE PRECISION",
+        "practical_bmr": "DOUBLE PRECISION",
+        "practical_tdee": "DOUBLE PRECISION",
+        "recommended_water_ml": "INTEGER NOT NULL DEFAULT 2000",
+    }
+    missing = {k: v for k, v in migrations.items() if k not in existing}
+    if not missing:
+        return
+
+    with engine.begin() as conn:
+        for col_name, col_ddl in missing.items():
+            conn.execute(text(f"ALTER TABLE user_profiles ADD COLUMN {col_name} {col_ddl}"))
+
+
 def init_postgres_db() -> None:
-    """Creates all PostgreSQL tables registered on Base.metadata."""
+    """Creates all PostgreSQL tables registered on Base.metadata and applies safe column additions."""
     import app.models.user  # noqa: F401
     import app.models.nutrition  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _ensure_profile_columns()
 
 
 # =====================================================================

@@ -7,12 +7,14 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "com.dietai.graduation",
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "DietAI uses the camera to recognize food items and estimate portion sizes.",
         "NSPhotoLibraryUsageDescription": "DietAI accesses photos to analyze meals from your library.",
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": false
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
         }
       }
     },

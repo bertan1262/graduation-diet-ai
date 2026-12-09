@@ -433,17 +433,18 @@ export const apiService = {
 };
 
 export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalculationResponse {
-  // Pure clinical calculation fallback mirroring backend calculations.py
+  // Pure clinical calculation fallback mirroring backend calculations.py (upgraded from diet_app)
   const weight = payload.weight_kg;
   const height = payload.height_cm;
   const age = payload.age;
   const gender = payload.gender;
   const bmi = parseFloat((weight / ((height / 100) ** 2)).toFixed(2));
+  const isObese = bmi >= 30;
 
-  // 1. Smart BMR Switch: Revised Harris-Benedict (BMI <= 30) vs Mifflin-St Jeor (BMI > 30)
+  // 1. Smart BMR Switch: Revised Harris-Benedict (BMI < 30) vs Mifflin-St Jeor (BMI >= 30)
   let bmr: number;
   let bmrFormula: 'revised_harris_benedict' | 'mifflin_st_jeor';
-  if (bmi <= 30) {
+  if (!isObese) {
     bmrFormula = 'revised_harris_benedict';
     if (gender === 'male') {
       bmr = 88.362 + 13.397 * weight + 4.799 * height - 5.677 * age;
@@ -500,19 +501,34 @@ export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalc
 
   const tdee = parseFloat((bmr * activityFactor).toFixed(2));
 
-  // 3. Age-adjusted Ideal BMI & Ideal Weight
+  // 3. Age-adjusted Ideal BMI (21-26 incl. 65+) & Ideal Weight
   let idealBmi = 22;
-  if (age <= 24) idealBmi = 21;
-  else if (age <= 34) idealBmi = 22;
-  else if (age <= 44) idealBmi = 23;
-  else if (age <= 54) idealBmi = 24;
-  else idealBmi = 25;
+  let idealBmiAgeRange = '25-34 yaş';
+  if (age <= 24) {
+    idealBmi = 21;
+    idealBmiAgeRange = '19-24 yaş';
+  } else if (age <= 34) {
+    idealBmi = 22;
+    idealBmiAgeRange = '25-34 yaş';
+  } else if (age <= 44) {
+    idealBmi = 23;
+    idealBmiAgeRange = '35-44 yaş';
+  } else if (age <= 54) {
+    idealBmi = 24;
+    idealBmiAgeRange = '45-54 yaş';
+  } else if (age <= 64) {
+    idealBmi = 25;
+    idealBmiAgeRange = '55-64 yaş';
+  } else {
+    idealBmi = 26;
+    idealBmiAgeRange = '65+ yaş';
+  }
 
   const idealWeightKg = parseFloat((idealBmi * ((height / 100) ** 2)).toFixed(2));
 
-  // Ideal BMR & TDEE
+  // Ideal BMR & TDEE (backward compatible)
   let idealBmr: number;
-  if (idealBmi <= 30) {
+  if (idealBmi < 30) {
     idealBmr =
       gender === 'male'
         ? 88.362 + 13.397 * idealWeightKg + 4.799 * height - 5.677 * age
@@ -526,9 +542,25 @@ export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalc
   idealBmr = parseFloat(idealBmr.toFixed(2));
   const idealTdee = parseFloat((idealBmr * activityFactor).toFixed(2));
 
+  // Adjusted Weight (BMI >= 30) & Practical BMR (diet_app Card 2)
+  const adjustedWeightKg = isObese
+    ? parseFloat((((weight - idealWeightKg) * 0.25) + idealWeightKg).toFixed(2))
+    : null;
+  const practicalFactor = gender === 'male' ? 1.0 : 0.95;
+  const practicalRefWeight = isObese && adjustedWeightKg !== null ? adjustedWeightKg : idealWeightKg;
+  const practicalBmr = parseFloat((24 * practicalFactor * practicalRefWeight).toFixed(2));
+  const practicalTdee = parseFloat((practicalBmr * activityFactor).toFixed(2));
+  const practicalBmrFormula = `24 × ${gender === 'male' ? '1' : '0.95'} × ${isObese ? 'Düzeltilmiş Kilo' : 'İdeal Kilo'}`;
+  const recommendedWaterMl = Math.round(weight * 35);
+
   // 4. Target Calories based on calculation_basis and goal
   const calculationBasis = payload.calculation_basis || 'current';
-  const baseTdee = calculationBasis === 'ideal' ? idealTdee : tdee;
+  const baseTdee =
+    calculationBasis === 'adjusted'
+      ? practicalTdee
+      : calculationBasis === 'ideal'
+      ? idealTdee
+      : tdee;
 
   let targetCalories = baseTdee;
   const goal = payload.goal || 'maintenance';
@@ -537,7 +569,7 @@ export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalc
   } else if (goal === 'muscle_gain') {
     targetCalories = baseTdee + 300;
   }
-  targetCalories = parseFloat(targetCalories.toFixed(2));
+  targetCalories = parseFloat(Math.max(1200, targetCalories).toFixed(2));
 
   // 5. Recommended Macronutrients (30% Protein, 40% Carbs, 30% Fat)
   const recommendedProteinG = parseFloat(((targetCalories * 0.3) / 4).toFixed(1));
@@ -546,15 +578,22 @@ export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalc
 
   return {
     bmi,
+    is_obese: isObese,
     bmr_formula_used: bmrFormula,
     bmr,
     tdee,
     activity_level: activityLevelName,
     activity_factor: activityFactor,
     ideal_bmi_for_age: idealBmi,
+    ideal_bmi_age_range: idealBmiAgeRange,
     ideal_weight_kg: idealWeightKg,
     ideal_bmr: idealBmr,
     ideal_tdee: idealTdee,
+    adjusted_weight_kg: adjustedWeightKg,
+    practical_bmr: practicalBmr,
+    practical_tdee: practicalTdee,
+    practical_bmr_formula: practicalBmrFormula,
+    recommended_water_ml: recommendedWaterMl,
     calculation_basis: calculationBasis,
     target_calories: targetCalories,
     recommended_protein_g: recommendedProteinG,
