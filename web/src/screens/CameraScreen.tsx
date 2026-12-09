@@ -1,0 +1,277 @@
+import React, { useRef, useState } from 'react';
+import { AlertTriangle, Camera, CheckCircle2, Image as ImageIcon, Loader2, PlusCircle } from 'lucide-react';
+import { api } from '../api/client';
+import type { RecognitionResponse } from '../api/types';
+import { useApp } from '../context/AppContext';
+
+async function compressImageToBase64(file: File, maxDim = 1024): Promise<{ dataUrl: string; cleanBase64: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Görsel okunamadı.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Geçersiz görsel dosyası.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas oluşturulamadı.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const cleanBase64 = dataUrl.split(',')[1] || '';
+        resolve({ dataUrl, cleanBase64 });
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export const CameraScreen: React.FC = () => {
+  const { addLoggedMeal, setActiveTab } = useApp();
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  const [mealType, setMealType] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>('lunch');
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [imageBase64, setImageBase64] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState<boolean>(false);
+  const [result, setResult] = useState<RecognitionResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loggedSuccess, setLoggedSuccess] = useState<boolean>(false);
+
+  const handleFileSelected = async (file?: File) => {
+    if (!file) return;
+    setError(null);
+    setResult(null);
+    setLoggedSuccess(false);
+    try {
+      const { dataUrl, cleanBase64 } = await compressImageToBase64(file);
+      setPreviewUrl(dataUrl);
+      setImageBase64(cleanBase64);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Görsel işlenemedi.');
+    }
+  };
+
+  const handleAnalyze = async () => {
+    if (!imageBase64) return;
+    setAnalyzing(true);
+    setError(null);
+    setLoggedSuccess(false);
+    try {
+      const res = await api.analyzePhoto({ image_base64: imageBase64, meal_type: mealType });
+      setResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Analiz başarısız.');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleLogMeal = () => {
+    if (!result) return;
+    const combinedName = result.detectedFoods.map((f) => f.foodName).join(' & ') || 'AI Analiz Edilen Tabak';
+    const totalGrams = Math.round(result.detectedFoods.reduce((acc, f) => acc + f.portionGrams, 0));
+    addLoggedMeal({
+      name: combinedName,
+      mealType,
+      portionGrams: totalGrams || 250,
+      calories: Math.round(result.totalNutrition.calories),
+      proteinGrams: Math.round(result.totalNutrition.proteinGrams),
+      carbsGrams: Math.round(result.totalNutrition.carbsGrams),
+      fatGrams: Math.round(result.totalNutrition.fatGrams),
+    });
+    setLoggedSuccess(true);
+  };
+
+  return (
+    <div className="space-y-4 pb-6">
+      <div className="rounded-3xl bg-white dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E] p-4 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">Akıllı Tabak Tarayıcı</h2>
+            <p className="text-xs text-slate-500">
+              `POST /api/v1/nutrition/analyze-photo` → Laptop AI CV Servisi
+            </p>
+          </div>
+          <select
+            value={mealType}
+            onChange={(e) => setMealType(e.target.value as typeof mealType)}
+            className="rounded-xl border border-slate-200 dark:border-[#27354E] bg-slate-50 dark:bg-[#1E293B] px-3 py-1.5 text-xs font-bold"
+          >
+            <option value="breakfast">🌅 Kahvaltı</option>
+            <option value="lunch">☀️ Öğle Yemeği</option>
+            <option value="dinner">🌙 Akşam Yemeği</option>
+            <option value="snack">🥜 Ara Öğün</option>
+          </select>
+        </div>
+
+        {/* Hidden native camera & gallery inputs */}
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => void handleFileSelected(e.target.files?.[0])}
+        />
+        <input
+          ref={galleryInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => void handleFileSelected(e.target.files?.[0])}
+        />
+
+        {/* Preview Frame */}
+        <div className="relative rounded-2xl overflow-hidden border-2 border-dashed border-slate-300 dark:border-[#27354E] bg-slate-50 dark:bg-[#0B0F19] min-h-56 flex items-center justify-center">
+          {previewUrl ? (
+            <img src={previewUrl} alt="Seçilen tabak" className="w-full max-h-80 object-cover" />
+          ) : (
+            <div className="text-center p-6 space-y-2">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center">
+                <Camera className="w-7 h-7" />
+              </div>
+              <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                Yemek fotoğrafı çekin veya galeriden seçin
+              </p>
+              <p className="text-[11px] text-slate-400">
+                iPhone Safari&apos;de &quot;Fotoğraf Çek&quot; doğrudan yerel kamerayı açar.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            onClick={() => cameraInputRef.current?.click()}
+            className="flex items-center justify-center gap-2 py-3 rounded-2xl bg-emerald-500 text-white text-xs font-extrabold hover:bg-emerald-600 transition shadow-sm"
+          >
+            <Camera className="w-4 h-4" /> Fotoğraf Çek
+          </button>
+          <button
+            onClick={() => galleryInputRef.current?.click()}
+            className="flex items-center justify-center gap-2 py-3 rounded-2xl bg-slate-100 dark:bg-[#1E293B] text-slate-800 dark:text-slate-100 text-xs font-extrabold hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+          >
+            <ImageIcon className="w-4 h-4" /> Galeriden Seç
+          </button>
+        </div>
+
+        {imageBase64 && (
+          <button
+            onClick={() => void handleAnalyze()}
+            disabled={analyzing}
+            className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-white text-sm font-extrabold shadow-md hover:opacity-95 disabled:opacity-60 flex items-center justify-center gap-2 transition"
+          >
+            {analyzing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" /> Tabağınız AI ile Analiz Ediliyor...
+              </>
+            ) : (
+              '✨ Tabağı Analiz Et'
+            )}
+          </button>
+        )}
+
+        {error && (
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-500 font-semibold">
+            ⚠️ {error}
+          </div>
+        )}
+      </div>
+
+      {/* Recognition Result */}
+      {result && (
+        <div className="rounded-3xl bg-white dark:bg-[#151D2F] border border-emerald-500/35 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-extrabold">Tespit Edilen Besinler</h3>
+              <p className="text-[11px] text-slate-500">{result.detectedFoods.length} öğe tespit edildi</p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-sm font-extrabold">
+              {Math.round(result.totalNutrition.calories)} kcal
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="rounded-xl bg-blue-500/10 p-2">
+              <div className="text-[10px] font-bold text-blue-500">Protein</div>
+              <div className="font-extrabold">{result.totalNutrition.proteinGrams}g</div>
+            </div>
+            <div className="rounded-xl bg-amber-500/10 p-2">
+              <div className="text-[10px] font-bold text-amber-500">Karb</div>
+              <div className="font-extrabold">{result.totalNutrition.carbsGrams}g</div>
+            </div>
+            <div className="rounded-xl bg-pink-500/10 p-2">
+              <div className="text-[10px] font-bold text-pink-500">Yağ</div>
+              <div className="font-extrabold">{result.totalNutrition.fatGrams}g</div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {result.detectedFoods.map((food) => (
+              <div
+                key={food.id}
+                className="rounded-2xl bg-slate-50 dark:bg-[#1E293B] p-3 space-y-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold">{food.foodName}</span>
+                  <span className="text-xs font-bold text-emerald-500">
+                    {food.portionGrams} g • {Math.round(food.nutrition.calories)} kcal
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>
+                    P: {food.nutrition.proteinGrams}g • KH: {food.nutrition.carbsGrams}g • Y: {food.nutrition.fatGrams}g
+                  </span>
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    Güven: %{Math.round(food.confidenceScore * 100)}
+                  </span>
+                </div>
+                {food.allergens && food.allergens.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {food.allergens.map((a) => (
+                      <span
+                        key={a}
+                        className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[10px] font-bold"
+                      >
+                        ⚠️ Alerjen: {a}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-xl bg-slate-100 dark:bg-[#1E293B] p-2.5 flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <span>{result.disclaimer}</span>
+          </div>
+
+          {loggedSuccess ? (
+            <button
+              onClick={() => setActiveTab('dashboard')}
+              className="w-full py-2.5 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <CheckCircle2 className="w-4 h-4" /> Günlüğe Eklendi — Özete Git →
+            </button>
+          ) : (
+            <button
+              onClick={handleLogMeal}
+              className="w-full py-2.5 rounded-2xl bg-emerald-500 text-white text-xs font-extrabold hover:bg-emerald-600 flex items-center justify-center gap-1.5 transition"
+            >
+              <PlusCircle className="w-4 h-4" /> Günlüğüme Ekle
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

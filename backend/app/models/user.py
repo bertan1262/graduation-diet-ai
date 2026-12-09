@@ -83,26 +83,34 @@ class UserProfile(Base):
     activity_level: Mapped[str] = mapped_column(String(32), default="sedentary", nullable=False)
     activity_factor: Mapped[float] = mapped_column(Float, default=1.2, nullable=False)
 
-    # 3. Dietary Goal & Clinical Risk Factors (from armağan Stage 1)
+    # 3. Dietary Goal & Clinical Risk Factors (from diet_app Stage 1)
     goal: Mapped[str] = mapped_column(String(32), default="maintenance", nullable=False)
-    calculation_basis: Mapped[str] = mapped_column(String(16), default="current", nullable=False)  # "current" | "ideal"
+    calculation_basis: Mapped[str] = mapped_column(String(16), default="current", nullable=False)  # "current" | "ideal" | "adjusted"
     has_diabetes: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     has_cholesterol: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     has_hypertension: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    has_b12_deficiency: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    has_iron_deficiency: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    has_magnesium_deficiency: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # 4. Auto-Calculated Clinical Metrics (Revised Harris-Benedict / Mifflin-St Jeor)
     bmi: Mapped[float] = mapped_column(Float, nullable=False)
+    is_obese: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     bmr_formula_used: Mapped[str] = mapped_column(
         String(32), default="revised_harris_benedict", nullable=False
     )
     bmr: Mapped[float] = mapped_column(Float, nullable=False)
     tdee: Mapped[float] = mapped_column(Float, nullable=False)
 
-    # 5. Age-Adjusted Ideal Weight & Ideal BMR/TDEE
+    # 5. Age-Adjusted Ideal Weight, Adjusted Weight (BMI >= 30) & Practical BMR/TDEE
     ideal_bmi_for_age: Mapped[int] = mapped_column(Integer, nullable=False)
     ideal_weight_kg: Mapped[float] = mapped_column(Float, nullable=False)
     ideal_bmr: Mapped[float] = mapped_column(Float, nullable=False)
     ideal_tdee: Mapped[float] = mapped_column(Float, nullable=False)
+    adjusted_weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    practical_bmr: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    practical_tdee: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    recommended_water_ml: Mapped[int] = mapped_column(Integer, default=2000, nullable=False)
 
     # 6. Final Daily Calorie & Macronutrient Targets
     target_calories: Mapped[float] = mapped_column(Float, nullable=False)

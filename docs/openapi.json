@@ -1,94 +1,3181 @@
 {
-  "openapi": "3.0.3",
+  "openapi": "3.1.0",
   "info": {
-    "title": "DietAI Graduation Project API",
-    "description": "API contract for Mobile Client, Backend, and AI Services.",
+    "title": "DietAI Backend",
+    "description": "Graduation Project: AI-Powered Diet Management API",
     "version": "1.0.0"
   },
-  "servers": [
-    {
-      "url": "http://localhost:8000/api/v1",
-      "description": "Local Development Server"
-    }
-  ],
   "paths": {
-    "/health": {
+    "/api/v1/health": {
       "get": {
-        "summary": "Health check",
+        "tags": [
+          "Health"
+        ],
+        "summary": "Health Check",
+        "operationId": "health_check_api_v1_health_get",
         "responses": {
-          "200": { "description": "Service is healthy" }
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
         }
       }
     },
-    "/nutrition/analyze-photo": {
+    "/api/v1/auth/register": {
       "post": {
-        "summary": "Analyze food photo for nutrition and portion estimation",
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Register",
+        "description": "Creates an account (is_onboarded = false) and logs the user in immediately.",
+        "operationId": "register_api_v1_auth_register_post",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "image_base64": { "type": "string" }
-                },
-                "required": ["image_base64"]
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Login",
+        "description": "Login with username OR email + password.",
+        "operationId": "login_api_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Refresh Tokens",
+        "description": "Exchanges a valid refresh token for a NEW access + refresh token pair.\nCalled automatically by the mobile app (api.ts -> tryRefreshSession) after a 401.",
+        "operationId": "refresh_tokens_api_v1_auth_refresh_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Read Me",
+        "operationId": "read_me_api_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserRead"
+                }
               }
             }
           }
         },
-        "responses": {
-          "200": { "description": "Detected food items and estimated macronutrients" }
-        }
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
-    "/nutrition/calculate-bmr": {
-      "post": {
-        "summary": "Calculate BMR and TDEE calorie/macro targets",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "weight_kg": { "type": "number" },
-                  "height_cm": { "type": "number" },
-                  "age": { "type": "integer" },
-                  "gender": { "type": "string", "enum": ["male", "female"] },
-                  "activity_level": { "type": "string" },
-                  "goal": { "type": "string" }
-                },
-                "required": ["weight_kg", "height_cm", "age", "gender"]
+    "/api/v1/users/me/profile": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Get My Profile",
+        "description": "Returns the saved onboarding profile + clinical targets. 404 if onboarding is not done yet.",
+        "operationId": "get_my_profile_api_v1_users_me_profile_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileRead"
+                }
               }
             }
           }
         },
-        "responses": {
-          "200": { "description": "BMR, TDEE, and recommended macros" }
-        }
-      }
-    },
-    "/chat/message": {
-      "post": {
-        "summary": "Interactive dietary guidance chatbot",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Update My Profile",
+        "description": "Saves the onboarding answers (same JSON as /nutrition/calculate-bmr + optional full_name),\nrecalculates BMI/BMR/TDEE/targets and sets `is_onboarded = true`.\nUse it for first onboarding AND for later profile edits (e.g. new weight).",
+        "operationId": "update_my_profile_api_v1_users_me_profile_put",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "message": { "type": "string" }
-                },
-                "required": ["message"]
+                "$ref": "#/components/schemas/ProfileUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/nutrition/analyze-photo": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Analyze Photo",
+        "description": "Receives a food photo (Base64), forwards it to the AI service (`POST /api/v1/cv/detect`)\nand returns detected foods, portions and macros in the mobile app's format.\n\nIf the AI service is down: demo data when AI_MOCK_FALLBACK=true, otherwise HTTP 503.",
+        "operationId": "analyze_photo_api_v1_nutrition_analyze_photo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhotoAnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": { "description": "Contextual advice with medical boundary guardrails" }
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecognitionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
         }
+      }
+    },
+    "/api/v1/nutrition/calculate-bmr": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Calculate Bmr Endpoint",
+        "description": "Clinical BMR, TDEE, BMI, and Age-Adjusted Ideal Weight Calculator.\n\nWorks WITHOUT login (pure calculation). If the request has a valid\n`Authorization: Bearer <access_token>`, the answers and results are ALSO saved\nto the user's profile in PostgreSQL and `is_onboarded` becomes true.\n\nWhat Frontend needs to send (during Post-Signup Onboarding or Profile Update):\n- Required: `weight_kg`, `height_cm`, `age`, `gender` (\"male\" | \"female\")\n- Activity (any one of):\n    * Onboarding sports questions: `does_sports` (bool) & `sports_days_per_week` (0-7)\n    * Category string: `activity_level` (\"sedentary\", \"light\", \"moderate\", \"active\", \"very_active\")\n    * Numeric multiplier: `activity_factor` (1.2, 1.375, 1.55, 1.725, 1.9)\n- Optional:\n    * `goal`: \"weight_loss\" | \"muscle_gain\" | \"maintenance\"\n    * `calculation_basis`: \"current\" (default) | \"ideal\" (uses ideal weight TDEE)\n\nFormula Logic:\n- BMI <= 30: Revised Harris-Benedict (Roza & Shizgal, 1984)\n- BMI > 30: Mifflin-St Jeor (obesity-adjusted clinical formula)",
+        "operationId": "calculate_bmr_endpoint_api_v1_nutrition_calculate_bmr_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BMRCalculationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BMRCalculationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/nutrition/foods": {
+      "get": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Get Foods Catalog",
+        "description": "Returns canonical Turkish food exchange definitions, 6 daily meal slots,\nclinical calorie presets (1200-2200 kcal), and all 6 clinical risk descriptors.",
+        "operationId": "get_foods_catalog_api_v1_nutrition_foods_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodsCatalogResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nutrition/calculate-exchanges": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Calculate Exchanges Endpoint",
+        "description": "Calculates total kcal, carbohydrate, protein, fat grams, macro energy percentages,\ncalorie delta, and clinical risk warnings from food exchange counts.",
+        "operationId": "calculate_exchanges_endpoint_api_v1_nutrition_calculate_exchanges_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExchangeCalculationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExchangeCalculationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nutrition/distribute-meals": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Distribute Meals Endpoint",
+        "description": "Deterministically distributes 100% of daily food exchange counts across 6 meal slots\n(breakfast, snack1, lunch, snack2, dinner, snack3) in 0.5-portion increments using\nLargest Remainder allocation, OR evaluates a manually provided 6-slot matrix.",
+        "operationId": "distribute_meals_endpoint_api_v1_nutrition_distribute_meals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MealDistributionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MealDistributionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nutrition/meal-plan": {
+      "get": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Get Meal Plan",
+        "description": "7-day meal plan (mobile: apiService.getMealPlan). Uses the logged-in user's\n`target_calories` if onboarded, otherwise 2000 kcal. Login optional.",
+        "operationId": "get_meal_plan_api_v1_nutrition_meal_plan_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MealPlanDay"
+                  },
+                  "type": "array",
+                  "title": "Response Get Meal Plan Api V1 Nutrition Meal Plan Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/message": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Send Chat Message",
+        "description": "Main chat middleware between the Mobile App and the Local AI Service.\n\nSteps:\n  1. Guardrail check (blocks medical diagnosis/prescription requests immediately).\n  2. Load the user's profile from PostgreSQL (if logged in) + today's live\n     `user_context` sent by the mobile app.\n  3. Load the last `CHAT_HISTORY_LIMIT` turns of this conversation from MongoDB.\n  4. Build `system_prompt` + `messages` and POST them to the local AI service\n     (`{AI_SERVICE_URL}/api/v1/llm/chat`).\n  5. Save the new turn to MongoDB and return the reply to the mobile app.",
+        "operationId": "send_chat_message_api_v1_chat_message_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/history": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Get Chat History",
+        "description": "Returns recent messages of a conversation (oldest -> newest).\nGuests must pass `session_id`; logged-in users default to their latest session.",
+        "operationId": "get_chat_history_api_v1_chat_history_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{8,64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Number of turns (user+assistant pairs) to return",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Number of turns (user+assistant pairs) to return"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatHistoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Clear Chat History",
+        "description": "Deletes chat history in MongoDB (powers the mobile app's 'Sohbeti Sıfırla' button).\n- Logged-in user: deletes the given `session_id`, or ALL of their sessions if omitted.\n- Guest: `session_id` is required.",
+        "operationId": "clear_chat_history_api_v1_chat_history_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{8,64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/polish-menu": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Polish Menu",
+        "description": "Ported from DietAssist Pro (diet_app): converts a 6-slot food exchange matrix\ninto natural Turkish home-cookable meal items without altering portion counts.\nSupports full-day polishing or single-slot regeneration (`slot_id`).",
+        "operationId": "polish_menu_api_v1_chat_polish_menu_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MenuPolishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MenuPolishResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/extract-profile": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Extract Profile From Text",
+        "description": "Ported from DietAssist Pro (diet_app): extracts structured anthropometric & clinical risk\nfields from free-form Turkish text (e.g. 'Kadın, 28 yaş, 65 kg, 168 cm, B12 eksikliği var').",
+        "operationId": "extract_profile_from_text_api_v1_chat_extract_profile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "Root",
+        "operationId": "root__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BMRCalculationRequest": {
+        "properties": {
+          "weight_kg": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Weight Kg",
+            "description": "User's current weight in kilograms (e.g. 70.0)"
+          },
+          "height_cm": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Height Cm",
+            "description": "User's height in centimeters (e.g. 170.0)"
+          },
+          "age": {
+            "type": "integer",
+            "maximum": 120.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Age",
+            "description": "User's age in years (e.g. 30)"
+          },
+          "gender": {
+            "type": "string",
+            "pattern": "^(male|female)$",
+            "title": "Gender",
+            "description": "Biological sex: 'male' or 'female'"
+          },
+          "does_sports": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Does Sports",
+            "description": "Onboarding question: Does the user exercise/play sports regularly?"
+          },
+          "sports_days_per_week": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 7.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sports Days Per Week",
+            "description": "Onboarding question: Number of days per week the user exercises (0-7)"
+          },
+          "activity_level": {
+            "type": "string",
+            "title": "Activity Level",
+            "description": "sedentary (1.2), light (1.375), moderate (1.55), active (1.725), very_active (1.9)",
+            "default": "sedentary"
+          },
+          "activity_factor": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 2.5,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Factor",
+            "description": "Optional direct PAL multiplier (e.g. 1.2, 1.375, 1.55, 1.725, 1.9)"
+          },
+          "goal": {
+            "type": "string",
+            "pattern": "^(weight_loss|muscle_gain|maintenance)$",
+            "title": "Goal",
+            "description": "weight_loss, muscle_gain, or maintenance",
+            "default": "maintenance"
+          },
+          "calculation_basis": {
+            "type": "string",
+            "pattern": "^(current|ideal|adjusted)$",
+            "title": "Calculation Basis",
+            "description": "'current' uses current weight TDEE; 'ideal' uses age-adjusted ideal weight TDEE; 'adjusted' uses Practical BMR TDEE (Adjusted Weight if BMI >= 30, Ideal Weight otherwise)",
+            "default": "current"
+          },
+          "has_diabetes": {
+            "type": "boolean",
+            "title": "Has Diabetes",
+            "description": "Diabetes / Insulin resistance flag",
+            "default": false
+          },
+          "has_cholesterol": {
+            "type": "boolean",
+            "title": "Has Cholesterol",
+            "description": "Cholesterol / Hyperlipidemia flag",
+            "default": false
+          },
+          "has_hypertension": {
+            "type": "boolean",
+            "title": "Has Hypertension",
+            "description": "Hypertension flag",
+            "default": false
+          },
+          "has_b12_deficiency": {
+            "type": "boolean",
+            "title": "Has B12 Deficiency",
+            "description": "Vitamin B12 deficiency flag",
+            "default": false
+          },
+          "has_iron_deficiency": {
+            "type": "boolean",
+            "title": "Has Iron Deficiency",
+            "description": "Iron deficiency flag",
+            "default": false
+          },
+          "has_magnesium_deficiency": {
+            "type": "boolean",
+            "title": "Has Magnesium Deficiency",
+            "description": "Magnesium deficiency flag",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "weight_kg",
+          "height_cm",
+          "age",
+          "gender"
+        ],
+        "title": "BMRCalculationRequest"
+      },
+      "BMRCalculationResponse": {
+        "properties": {
+          "bmi": {
+            "type": "number",
+            "title": "Bmi",
+            "description": "Body Mass Index (kg/m^2)"
+          },
+          "bmi_category": {
+            "type": "string",
+            "title": "Bmi Category",
+            "description": "WHO clinical BMI classification label",
+            "default": "Normal"
+          },
+          "is_obese": {
+            "type": "boolean",
+            "title": "Is Obese",
+            "description": "True when BMI >= 30.0",
+            "default": false
+          },
+          "bmr_formula_used": {
+            "type": "string",
+            "title": "Bmr Formula Used",
+            "description": "'revised_harris_benedict' (BMI < 30) or 'mifflin_st_jeor' (BMI >= 30)"
+          },
+          "bmr": {
+            "type": "number",
+            "title": "Bmr",
+            "description": "Basal Metabolic Rate for current weight (kcal/day)"
+          },
+          "tdee": {
+            "type": "number",
+            "title": "Tdee",
+            "description": "Total Daily Energy Expenditure for current weight (kcal/day)"
+          },
+          "activity_level": {
+            "type": "string",
+            "title": "Activity Level",
+            "description": "Resolved activity level category"
+          },
+          "activity_factor": {
+            "type": "number",
+            "title": "Activity Factor",
+            "description": "Numeric PAL activity multiplier used"
+          },
+          "ideal_bmi_for_age": {
+            "type": "integer",
+            "title": "Ideal Bmi For Age",
+            "description": "Target BMI based on age bracket (21-26)"
+          },
+          "ideal_bmi_age_range": {
+            "type": "string",
+            "title": "Ideal Bmi Age Range",
+            "description": "Age bracket label (e.g. '25-34 yaş', '65+ yaş')",
+            "default": ""
+          },
+          "ideal_weight_kg": {
+            "type": "number",
+            "title": "Ideal Weight Kg",
+            "description": "Ideal weight in kg for user's height and age"
+          },
+          "ideal_bmr": {
+            "type": "number",
+            "title": "Ideal Bmr",
+            "description": "BMR calculated using ideal weight (kcal/day)"
+          },
+          "ideal_tdee": {
+            "type": "number",
+            "title": "Ideal Tdee",
+            "description": "TDEE calculated using ideal weight (kcal/day)"
+          },
+          "adjusted_weight_kg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adjusted Weight Kg",
+            "description": "Adjusted body weight when BMI >= 30: ((current - ideal) * 0.25) + ideal"
+          },
+          "practical_bmr": {
+            "type": "number",
+            "title": "Practical Bmr",
+            "description": "Practical BMR (24 * (1.0 male | 0.95 female) * adjusted_or_ideal_weight)",
+            "default": 0.0
+          },
+          "practical_tdee": {
+            "type": "number",
+            "title": "Practical Tdee",
+            "description": "TDEE using Practical BMR",
+            "default": 0.0
+          },
+          "practical_bmr_formula": {
+            "type": "string",
+            "title": "Practical Bmr Formula",
+            "description": "Human-readable Practical BMR formula string",
+            "default": ""
+          },
+          "recommended_water_ml": {
+            "type": "integer",
+            "title": "Recommended Water Ml",
+            "description": "Daily hydration target (weight_kg * 35 ml)",
+            "default": 2000
+          },
+          "clinical_risk_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Clinical Risk Notes",
+            "description": "Active clinical & deficiency notes"
+          },
+          "calculation_basis": {
+            "type": "string",
+            "title": "Calculation Basis",
+            "description": "Whether target_calories was based on 'current', 'ideal', or 'adjusted' TDEE"
+          },
+          "target_calories": {
+            "type": "number",
+            "title": "Target Calories",
+            "description": "Recommended daily calorie intake (kcal/day)"
+          },
+          "recommended_protein_g": {
+            "type": "number",
+            "title": "Recommended Protein G",
+            "description": "Recommended daily protein (grams)"
+          },
+          "recommended_carbs_g": {
+            "type": "number",
+            "title": "Recommended Carbs G",
+            "description": "Recommended daily carbohydrates (grams)"
+          },
+          "recommended_fat_g": {
+            "type": "number",
+            "title": "Recommended Fat G",
+            "description": "Recommended daily fats (grams)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bmi",
+          "bmr_formula_used",
+          "bmr",
+          "tdee",
+          "activity_level",
+          "activity_factor",
+          "ideal_bmi_for_age",
+          "ideal_weight_kg",
+          "ideal_bmr",
+          "ideal_tdee",
+          "calculation_basis",
+          "target_calories",
+          "recommended_protein_g",
+          "recommended_carbs_g",
+          "recommended_fat_g"
+        ],
+        "title": "BMRCalculationResponse"
+      },
+      "CaloriePresetInfo": {
+        "properties": {
+          "kcal": {
+            "type": "integer",
+            "title": "Kcal"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "exchange_counts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Exchange Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kcal",
+          "label",
+          "exchange_counts"
+        ],
+        "title": "CaloriePresetInfo"
+      },
+      "ChatDeleteResponse": {
+        "properties": {
+          "deleted_turns": {
+            "type": "integer",
+            "title": "Deleted Turns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_turns"
+        ],
+        "title": "ChatDeleteResponse"
+      },
+      "ChatHistoryMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sender": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Sender"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          },
+          "safety_flag_triggered": {
+            "type": "boolean",
+            "title": "Safety Flag Triggered",
+            "default": false
+          },
+          "isMedicalWarning": {
+            "type": "boolean",
+            "title": "Ismedicalwarning",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "sender",
+          "content",
+          "timestamp"
+        ],
+        "title": "ChatHistoryMessage"
+      },
+      "ChatHistoryResponse": {
+        "properties": {
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatHistoryMessage"
+            },
+            "type": "array",
+            "title": "Messages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "title": "ChatHistoryResponse"
+      },
+      "ChatRequest": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Message"
+          },
+          "user_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserDietContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{8,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id",
+            "description": "Conversation id returned by a previous response. Send it back to keep the conversation memory. Omit it (guest) or send a new one to start a fresh chat."
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "ChatRequest"
+      },
+      "ChatResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "sender": {
+            "type": "string",
+            "const": "assistant",
+            "title": "Sender",
+            "default": "assistant"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "safety_flag_triggered": {
+            "type": "boolean",
+            "title": "Safety Flag Triggered",
+            "default": false
+          },
+          "isMedicalWarning": {
+            "type": "boolean",
+            "title": "Ismedicalwarning",
+            "default": false
+          },
+          "suggestedMeal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuggestedMeal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "ai_available": {
+            "type": "boolean",
+            "title": "Ai Available",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "content",
+          "timestamp",
+          "session_id"
+        ],
+        "title": "ChatResponse"
+      },
+      "ClinicalRiskDescriptor": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "quick_note": {
+            "type": "string",
+            "title": "Quick Note"
+          },
+          "is_deficiency": {
+            "type": "boolean",
+            "title": "Is Deficiency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "quick_note",
+          "is_deficiency"
+        ],
+        "title": "ClinicalRiskDescriptor"
+      },
+      "ClinicalRisksPayload": {
+        "properties": {
+          "diabetes": {
+            "type": "boolean",
+            "title": "Diabetes",
+            "default": false
+          },
+          "cholesterol": {
+            "type": "boolean",
+            "title": "Cholesterol",
+            "default": false
+          },
+          "hypertension": {
+            "type": "boolean",
+            "title": "Hypertension",
+            "default": false
+          },
+          "b12": {
+            "type": "boolean",
+            "title": "B12",
+            "default": false
+          },
+          "iron": {
+            "type": "boolean",
+            "title": "Iron",
+            "default": false
+          },
+          "magnesium": {
+            "type": "boolean",
+            "title": "Magnesium",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ClinicalRisksPayload"
+      },
+      "CustomFoodMacro": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "carb": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Carb"
+          },
+          "protein": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Protein"
+          },
+          "fat": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fat"
+          },
+          "kcal": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kcal"
+          },
+          "color_hex": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color Hex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "carb",
+          "protein",
+          "fat"
+        ],
+        "title": "CustomFoodMacro"
+      },
+      "ExchangeCalculationRequest": {
+        "properties": {
+          "exchange_counts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Exchange Counts",
+            "description": "Mapping of exchange group IDs to portion counts (e.g. {'milk': 2, 'bread': 3, 'meat': 4})"
+          },
+          "custom_macros": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CustomFoodMacro"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Macros",
+            "description": "Optional custom food exchange macro definitions"
+          },
+          "clinical_risks": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClinicalRisksPayload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional active clinical risks & deficiencies for warning generation"
+          },
+          "target_kcal": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kcal",
+            "description": "Optional daily calorie target for delta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "exchange_counts"
+        ],
+        "title": "ExchangeCalculationRequest"
+      },
+      "ExchangeCalculationResponse": {
+        "properties": {
+          "kcal": {
+            "type": "number",
+            "title": "Kcal"
+          },
+          "carb": {
+            "type": "number",
+            "title": "Carb"
+          },
+          "protein": {
+            "type": "number",
+            "title": "Protein"
+          },
+          "fat": {
+            "type": "number",
+            "title": "Fat"
+          },
+          "carb_kcal": {
+            "type": "number",
+            "title": "Carb Kcal",
+            "default": 0.0
+          },
+          "protein_kcal": {
+            "type": "number",
+            "title": "Protein Kcal",
+            "default": 0.0
+          },
+          "fat_kcal": {
+            "type": "number",
+            "title": "Fat Kcal",
+            "default": 0.0
+          },
+          "carb_pct": {
+            "type": "number",
+            "title": "Carb Pct",
+            "default": 0.0
+          },
+          "protein_pct": {
+            "type": "number",
+            "title": "Protein Pct",
+            "default": 0.0
+          },
+          "fat_pct": {
+            "type": "number",
+            "title": "Fat Pct",
+            "default": 0.0
+          },
+          "remaining_kcal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Kcal"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/FoodExchangeWarning"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kcal",
+          "carb",
+          "protein",
+          "fat"
+        ],
+        "title": "ExchangeCalculationResponse"
+      },
+      "ExtractProfileRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ExtractProfileRequest"
+      },
+      "ExtractProfileResponse": {
+        "properties": {
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "gender": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "male",
+                  "female"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gender"
+          },
+          "age": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age"
+          },
+          "weight_kg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight Kg"
+          },
+          "height_cm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height Cm"
+          },
+          "activity_factor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Factor"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "weight_loss",
+                  "muscle_gain",
+                  "maintenance"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "has_diabetes": {
+            "type": "boolean",
+            "title": "Has Diabetes",
+            "default": false
+          },
+          "has_cholesterol": {
+            "type": "boolean",
+            "title": "Has Cholesterol",
+            "default": false
+          },
+          "has_hypertension": {
+            "type": "boolean",
+            "title": "Has Hypertension",
+            "default": false
+          },
+          "has_b12_deficiency": {
+            "type": "boolean",
+            "title": "Has B12 Deficiency",
+            "default": false
+          },
+          "has_iron_deficiency": {
+            "type": "boolean",
+            "title": "Has Iron Deficiency",
+            "default": false
+          },
+          "has_magnesium_deficiency": {
+            "type": "boolean",
+            "title": "Has Magnesium Deficiency",
+            "default": false
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "default": "regex-fallback"
+          },
+          "ai_available": {
+            "type": "boolean",
+            "title": "Ai Available",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "ExtractProfileResponse"
+      },
+      "FoodExchangeItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "carb": {
+            "type": "number",
+            "title": "Carb"
+          },
+          "protein": {
+            "type": "number",
+            "title": "Protein"
+          },
+          "fat": {
+            "type": "number",
+            "title": "Fat"
+          },
+          "kcal": {
+            "type": "number",
+            "title": "Kcal"
+          },
+          "color_hex": {
+            "type": "string",
+            "title": "Color Hex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "category",
+          "carb",
+          "protein",
+          "fat",
+          "kcal",
+          "color_hex"
+        ],
+        "title": "FoodExchangeItem"
+      },
+      "FoodExchangeWarning": {
+        "properties": {
+          "food_id": {
+            "type": "string",
+            "title": "Food Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "is_positive": {
+            "type": "boolean",
+            "title": "Is Positive"
+          }
+        },
+        "type": "object",
+        "required": [
+          "food_id",
+          "text",
+          "is_positive"
+        ],
+        "title": "FoodExchangeWarning"
+      },
+      "FoodItemDetection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "foodName": {
+            "type": "string",
+            "title": "Foodname"
+          },
+          "portionGrams": {
+            "type": "number",
+            "title": "Portiongrams"
+          },
+          "confidenceScore": {
+            "type": "number",
+            "title": "Confidencescore"
+          },
+          "nutrition": {
+            "$ref": "#/components/schemas/NutritionalInfo"
+          },
+          "allergens": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allergens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "foodName",
+          "portionGrams",
+          "confidenceScore",
+          "nutrition"
+        ],
+        "title": "FoodItemDetection"
+      },
+      "FoodsCatalogResponse": {
+        "properties": {
+          "foods": {
+            "items": {
+              "$ref": "#/components/schemas/FoodExchangeItem"
+            },
+            "type": "array",
+            "title": "Foods"
+          },
+          "meal_slots": {
+            "items": {
+              "$ref": "#/components/schemas/MealSlotInfo"
+            },
+            "type": "array",
+            "title": "Meal Slots"
+          },
+          "calorie_presets": {
+            "items": {
+              "$ref": "#/components/schemas/CaloriePresetInfo"
+            },
+            "type": "array",
+            "title": "Calorie Presets"
+          },
+          "clinical_risks": {
+            "items": {
+              "$ref": "#/components/schemas/ClinicalRiskDescriptor"
+            },
+            "type": "array",
+            "title": "Clinical Risks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "foods",
+          "meal_slots",
+          "calorie_presets",
+          "clinical_risks"
+        ],
+        "title": "FoodsCatalogResponse"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LoginRequest": {
+        "properties": {
+          "username_or_email": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 3,
+            "title": "Username Or Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username_or_email",
+          "password"
+        ],
+        "title": "LoginRequest"
+      },
+      "MealDistributionRequest": {
+        "properties": {
+          "exchange_counts": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Exchange Counts",
+            "description": "Daily exchange counts per food ID"
+          },
+          "meal_matrix": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meal Matrix",
+            "description": "Optional manual 6-slot matrix; if omitted or auto_distribute=True, Largest Remainder auto-distribution runs"
+          },
+          "auto_distribute": {
+            "type": "boolean",
+            "title": "Auto Distribute",
+            "description": "When True (or meal_matrix is omitted), deterministically distributes 100% of exchange_counts across 6 meal slots",
+            "default": true
+          },
+          "custom_macros": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/CustomFoodMacro"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Macros"
+          }
+        },
+        "type": "object",
+        "title": "MealDistributionRequest"
+      },
+      "MealDistributionResponse": {
+        "properties": {
+          "meal_matrix": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Meal Matrix"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/MealSlotBreakdown"
+            },
+            "type": "array",
+            "title": "Slots"
+          },
+          "remaining_pool": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Remaining Pool"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MealDistributionTotals"
+          }
+        },
+        "type": "object",
+        "required": [
+          "meal_matrix",
+          "slots",
+          "remaining_pool",
+          "totals"
+        ],
+        "title": "MealDistributionResponse"
+      },
+      "MealDistributionTotals": {
+        "properties": {
+          "kcal": {
+            "type": "number",
+            "title": "Kcal"
+          },
+          "carb": {
+            "type": "number",
+            "title": "Carb"
+          },
+          "protein": {
+            "type": "number",
+            "title": "Protein"
+          },
+          "fat": {
+            "type": "number",
+            "title": "Fat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kcal",
+          "carb",
+          "protein",
+          "fat"
+        ],
+        "title": "MealDistributionTotals"
+      },
+      "MealPlanDay": {
+        "properties": {
+          "dayName": {
+            "type": "string",
+            "title": "Dayname"
+          },
+          "breakfast": {
+            "type": "string",
+            "title": "Breakfast"
+          },
+          "lunch": {
+            "type": "string",
+            "title": "Lunch"
+          },
+          "dinner": {
+            "type": "string",
+            "title": "Dinner"
+          },
+          "snacks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Snacks"
+          },
+          "targetCalories": {
+            "type": "integer",
+            "title": "Targetcalories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dayName",
+          "breakfast",
+          "lunch",
+          "dinner",
+          "snacks",
+          "targetCalories"
+        ],
+        "title": "MealPlanDay",
+        "description": "Matches `MealPlanDay` in mobile/src/types/index.ts (GET /nutrition/meal-plan)."
+      },
+      "MealSlotBreakdown": {
+        "properties": {
+          "slot_id": {
+            "type": "string",
+            "title": "Slot Id"
+          },
+          "short_label": {
+            "type": "string",
+            "title": "Short Label"
+          },
+          "full_label": {
+            "type": "string",
+            "title": "Full Label"
+          },
+          "default_time": {
+            "type": "string",
+            "title": "Default Time"
+          },
+          "total_portions": {
+            "type": "number",
+            "title": "Total Portions"
+          },
+          "total_kcal": {
+            "type": "number",
+            "title": "Total Kcal"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MealSlotFoodItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot_id",
+          "short_label",
+          "full_label",
+          "default_time",
+          "total_portions",
+          "total_kcal",
+          "items"
+        ],
+        "title": "MealSlotBreakdown"
+      },
+      "MealSlotFoodItem": {
+        "properties": {
+          "food_id": {
+            "type": "string",
+            "title": "Food Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "portions": {
+            "type": "number",
+            "title": "Portions"
+          },
+          "percentage": {
+            "type": "number",
+            "title": "Percentage"
+          },
+          "kcal": {
+            "type": "number",
+            "title": "Kcal"
+          },
+          "color_hex": {
+            "type": "string",
+            "title": "Color Hex"
+          }
+        },
+        "type": "object",
+        "required": [
+          "food_id",
+          "label",
+          "portions",
+          "percentage",
+          "kcal",
+          "color_hex"
+        ],
+        "title": "MealSlotFoodItem"
+      },
+      "MealSlotInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "short_label": {
+            "type": "string",
+            "title": "Short Label"
+          },
+          "full_label": {
+            "type": "string",
+            "title": "Full Label"
+          },
+          "default_time": {
+            "type": "string",
+            "title": "Default Time"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "short_label",
+          "full_label",
+          "default_time"
+        ],
+        "title": "MealSlotInfo"
+      },
+      "MenuPolishRequest": {
+        "properties": {
+          "meal_matrix": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Meal Matrix",
+            "description": "6-slot exchange matrix (breakfast, snack1, lunch, snack2, dinner, snack3)"
+          },
+          "slot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "breakfast",
+                  "snack1",
+                  "lunch",
+                  "snack2",
+                  "dinner",
+                  "snack3"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Id",
+            "description": "Optional single meal slot to regenerate; omit to polish the full day"
+          },
+          "target_kcal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kcal"
+          },
+          "gender": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "male",
+                  "female"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gender"
+          },
+          "age": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age"
+          },
+          "clinical_risks": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Risks"
+          },
+          "custom_style_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Style Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "meal_matrix"
+        ],
+        "title": "MenuPolishRequest"
+      },
+      "MenuPolishResponse": {
+        "properties": {
+          "meals": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Meals"
+          },
+          "suggested_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Notes"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "ai_available": {
+            "type": "boolean",
+            "title": "Ai Available",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "meals",
+          "model"
+        ],
+        "title": "MenuPolishResponse"
+      },
+      "NutritionalInfo": {
+        "properties": {
+          "calories": {
+            "type": "number",
+            "title": "Calories",
+            "description": "Estimated total calories in kcal"
+          },
+          "proteinGrams": {
+            "type": "number",
+            "title": "Proteingrams",
+            "description": "Estimated protein in grams"
+          },
+          "carbsGrams": {
+            "type": "number",
+            "title": "Carbsgrams",
+            "description": "Estimated carbohydrates in grams"
+          },
+          "fatGrams": {
+            "type": "number",
+            "title": "Fatgrams",
+            "description": "Estimated fats in grams"
+          },
+          "fiberGrams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fibergrams",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "calories",
+          "proteinGrams",
+          "carbsGrams",
+          "fatGrams"
+        ],
+        "title": "NutritionalInfo"
+      },
+      "PhotoAnalysisRequest": {
+        "properties": {
+          "image_base64": {
+            "type": "string",
+            "maxLength": 14000000,
+            "title": "Image Base64",
+            "description": "Raw base64 (a `data:image/...;base64,` prefix is also accepted and stripped)"
+          },
+          "meal_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(breakfast|lunch|dinner|snack)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meal Type",
+            "description": "Optional hint forwarded to the AI service"
+          }
+        },
+        "type": "object",
+        "required": [
+          "image_base64"
+        ],
+        "title": "PhotoAnalysisRequest"
+      },
+      "ProfileRead": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "weight_kg": {
+            "type": "number",
+            "title": "Weight Kg"
+          },
+          "height_cm": {
+            "type": "number",
+            "title": "Height Cm"
+          },
+          "age": {
+            "type": "integer",
+            "title": "Age"
+          },
+          "gender": {
+            "type": "string",
+            "title": "Gender"
+          },
+          "does_sports": {
+            "type": "boolean",
+            "title": "Does Sports"
+          },
+          "sports_days_per_week": {
+            "type": "integer",
+            "title": "Sports Days Per Week"
+          },
+          "activity_level": {
+            "type": "string",
+            "title": "Activity Level"
+          },
+          "activity_factor": {
+            "type": "number",
+            "title": "Activity Factor"
+          },
+          "goal": {
+            "type": "string",
+            "title": "Goal"
+          },
+          "calculation_basis": {
+            "type": "string",
+            "title": "Calculation Basis"
+          },
+          "has_diabetes": {
+            "type": "boolean",
+            "title": "Has Diabetes"
+          },
+          "has_cholesterol": {
+            "type": "boolean",
+            "title": "Has Cholesterol"
+          },
+          "has_hypertension": {
+            "type": "boolean",
+            "title": "Has Hypertension"
+          },
+          "has_b12_deficiency": {
+            "type": "boolean",
+            "title": "Has B12 Deficiency",
+            "default": false
+          },
+          "has_iron_deficiency": {
+            "type": "boolean",
+            "title": "Has Iron Deficiency",
+            "default": false
+          },
+          "has_magnesium_deficiency": {
+            "type": "boolean",
+            "title": "Has Magnesium Deficiency",
+            "default": false
+          },
+          "bmi": {
+            "type": "number",
+            "title": "Bmi"
+          },
+          "is_obese": {
+            "type": "boolean",
+            "title": "Is Obese",
+            "default": false
+          },
+          "bmr_formula_used": {
+            "type": "string",
+            "title": "Bmr Formula Used"
+          },
+          "bmr": {
+            "type": "number",
+            "title": "Bmr"
+          },
+          "tdee": {
+            "type": "number",
+            "title": "Tdee"
+          },
+          "ideal_bmi_for_age": {
+            "type": "integer",
+            "title": "Ideal Bmi For Age"
+          },
+          "ideal_weight_kg": {
+            "type": "number",
+            "title": "Ideal Weight Kg"
+          },
+          "ideal_bmr": {
+            "type": "number",
+            "title": "Ideal Bmr"
+          },
+          "ideal_tdee": {
+            "type": "number",
+            "title": "Ideal Tdee"
+          },
+          "adjusted_weight_kg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adjusted Weight Kg"
+          },
+          "practical_bmr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practical Bmr"
+          },
+          "practical_tdee": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practical Tdee"
+          },
+          "recommended_water_ml": {
+            "type": "integer",
+            "title": "Recommended Water Ml",
+            "default": 2000
+          },
+          "target_calories": {
+            "type": "number",
+            "title": "Target Calories"
+          },
+          "recommended_protein_g": {
+            "type": "number",
+            "title": "Recommended Protein G"
+          },
+          "recommended_carbs_g": {
+            "type": "number",
+            "title": "Recommended Carbs G"
+          },
+          "recommended_fat_g": {
+            "type": "number",
+            "title": "Recommended Fat G"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "weight_kg",
+          "height_cm",
+          "age",
+          "gender",
+          "does_sports",
+          "sports_days_per_week",
+          "activity_level",
+          "activity_factor",
+          "goal",
+          "calculation_basis",
+          "has_diabetes",
+          "has_cholesterol",
+          "has_hypertension",
+          "bmi",
+          "bmr_formula_used",
+          "bmr",
+          "tdee",
+          "ideal_bmi_for_age",
+          "ideal_weight_kg",
+          "ideal_bmr",
+          "ideal_tdee",
+          "target_calories",
+          "recommended_protein_g",
+          "recommended_carbs_g",
+          "recommended_fat_g",
+          "updated_at"
+        ],
+        "title": "ProfileRead"
+      },
+      "ProfileUpdateRequest": {
+        "properties": {
+          "weight_kg": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Weight Kg",
+            "description": "User's current weight in kilograms (e.g. 70.0)"
+          },
+          "height_cm": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Height Cm",
+            "description": "User's height in centimeters (e.g. 170.0)"
+          },
+          "age": {
+            "type": "integer",
+            "maximum": 120.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Age",
+            "description": "User's age in years (e.g. 30)"
+          },
+          "gender": {
+            "type": "string",
+            "pattern": "^(male|female)$",
+            "title": "Gender",
+            "description": "Biological sex: 'male' or 'female'"
+          },
+          "does_sports": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Does Sports",
+            "description": "Onboarding question: Does the user exercise/play sports regularly?"
+          },
+          "sports_days_per_week": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 7.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sports Days Per Week",
+            "description": "Onboarding question: Number of days per week the user exercises (0-7)"
+          },
+          "activity_level": {
+            "type": "string",
+            "title": "Activity Level",
+            "description": "sedentary (1.2), light (1.375), moderate (1.55), active (1.725), very_active (1.9)",
+            "default": "sedentary"
+          },
+          "activity_factor": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 2.5,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Factor",
+            "description": "Optional direct PAL multiplier (e.g. 1.2, 1.375, 1.55, 1.725, 1.9)"
+          },
+          "goal": {
+            "type": "string",
+            "pattern": "^(weight_loss|muscle_gain|maintenance)$",
+            "title": "Goal",
+            "description": "weight_loss, muscle_gain, or maintenance",
+            "default": "maintenance"
+          },
+          "calculation_basis": {
+            "type": "string",
+            "pattern": "^(current|ideal|adjusted)$",
+            "title": "Calculation Basis",
+            "description": "'current' uses current weight TDEE; 'ideal' uses age-adjusted ideal weight TDEE; 'adjusted' uses Practical BMR TDEE (Adjusted Weight if BMI >= 30, Ideal Weight otherwise)",
+            "default": "current"
+          },
+          "has_diabetes": {
+            "type": "boolean",
+            "title": "Has Diabetes",
+            "description": "Diabetes / Insulin resistance flag",
+            "default": false
+          },
+          "has_cholesterol": {
+            "type": "boolean",
+            "title": "Has Cholesterol",
+            "description": "Cholesterol / Hyperlipidemia flag",
+            "default": false
+          },
+          "has_hypertension": {
+            "type": "boolean",
+            "title": "Has Hypertension",
+            "description": "Hypertension flag",
+            "default": false
+          },
+          "has_b12_deficiency": {
+            "type": "boolean",
+            "title": "Has B12 Deficiency",
+            "description": "Vitamin B12 deficiency flag",
+            "default": false
+          },
+          "has_iron_deficiency": {
+            "type": "boolean",
+            "title": "Has Iron Deficiency",
+            "description": "Iron deficiency flag",
+            "default": false
+          },
+          "has_magnesium_deficiency": {
+            "type": "boolean",
+            "title": "Has Magnesium Deficiency",
+            "description": "Magnesium deficiency flag",
+            "default": false
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "weight_kg",
+          "height_cm",
+          "age",
+          "gender"
+        ],
+        "title": "ProfileUpdateRequest",
+        "description": "Body of `PUT /api/v1/users/me/profile`.\nExactly the same JSON as `POST /nutrition/calculate-bmr` (onboarding answers)\nplus an optional `full_name`. The backend recalculates BMI/BMR/TDEE/targets\nand stores everything in PostgreSQL."
+      },
+      "RecognitionResponse": {
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          },
+          "detectedFoods": {
+            "items": {
+              "$ref": "#/components/schemas/FoodItemDetection"
+            },
+            "type": "array",
+            "title": "Detectedfoods"
+          },
+          "totalNutrition": {
+            "$ref": "#/components/schemas/NutritionalInfo"
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer",
+            "default": "Tüm porsiyon ve besin hesaplamaları yapay zekâ tahmini olup tıbbi teşhis niteliği taşımaz."
+          }
+        },
+        "type": "object",
+        "required": [
+          "timestamp",
+          "detectedFoods",
+          "totalNutrition"
+        ],
+        "title": "RecognitionResponse"
+      },
+      "RefreshRequest": {
+        "properties": {
+          "refresh_token": {
+            "type": "string",
+            "minLength": 10,
+            "title": "Refresh Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "title": "RefreshRequest"
+      },
+      "RegisterRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 3,
+            "pattern": "^[A-Za-z0-9_.-]+$",
+            "title": "Username",
+            "description": "Letters, numbers, '_', '.', '-' (3-50 chars)"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "title": "Password",
+            "description": "8+ characters (max 72 bytes)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "email",
+          "password"
+        ],
+        "title": "RegisterRequest"
+      },
+      "SuggestedMeal": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "portionGrams": {
+            "type": "number",
+            "title": "Portiongrams"
+          },
+          "mealType": {
+            "type": "string",
+            "enum": [
+              "breakfast",
+              "lunch",
+              "dinner",
+              "snack"
+            ],
+            "title": "Mealtype"
+          },
+          "calories": {
+            "type": "number",
+            "title": "Calories"
+          },
+          "proteinGrams": {
+            "type": "number",
+            "title": "Proteingrams"
+          },
+          "carbsGrams": {
+            "type": "number",
+            "title": "Carbsgrams"
+          },
+          "fatGrams": {
+            "type": "number",
+            "title": "Fatgrams"
+          },
+          "fiberGrams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fibergrams"
+          },
+          "sugarGrams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sugargrams"
+          },
+          "sodiumMg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sodiummg"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "portionGrams",
+          "mealType",
+          "calories",
+          "proteinGrams",
+          "carbsGrams",
+          "fatGrams"
+        ],
+        "title": "SuggestedMeal",
+        "description": "Optional structured meal suggestion the AI service may return (mobile: SuggestedMealAction)."
+      },
+      "TokenResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          },
+          "refresh_token": {
+            "type": "string",
+            "title": "Refresh Token"
+          },
+          "token_type": {
+            "type": "string",
+            "title": "Token Type",
+            "default": "bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Access token lifetime in seconds"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "refresh_token",
+          "expires_in"
+        ],
+        "title": "TokenResponse"
+      },
+      "UserDietContext": {
+        "properties": {
+          "targetCalories": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetcalories"
+          },
+          "consumedCalories": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumedcalories"
+          },
+          "remainingCalories": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remainingcalories"
+          },
+          "consumedProtein": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumedprotein"
+          },
+          "targetProtein": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetprotein"
+          },
+          "consumedCarbs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumedcarbs"
+          },
+          "targetCarbs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetcarbs"
+          },
+          "consumedFat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumedfat"
+          },
+          "targetFat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetfat"
+          },
+          "waterIntakeMl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waterintakeml"
+          },
+          "waterGoalMl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watergoalml"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "currentWeightKg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentweightkg"
+          },
+          "targetWeightKg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Targetweightkg"
+          },
+          "bmr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bmr"
+          },
+          "recentMealNames": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recentmealnames"
+          }
+        },
+        "type": "object",
+        "title": "UserDietContext",
+        "description": "Today's live diet state, computed on the phone and sent with every chat message."
+      },
+      "UserRead": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "is_onboarded": {
+            "type": "boolean",
+            "title": "Is Onboarded"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "email",
+          "is_active",
+          "is_onboarded",
+          "created_at"
+        ],
+        "title": "UserRead"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "Paste the `access_token` from /auth/login",
+        "scheme": "bearer"
       }
     }
   }

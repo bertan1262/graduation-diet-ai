@@ -77,6 +77,7 @@ PROFILE_CONTEXT_FIELDS = (
     "height_cm",
     "weight_kg",
     "bmi",
+    "is_obese",
     "goal",
     "activity_level",
     "does_sports",
@@ -84,6 +85,10 @@ PROFILE_CONTEXT_FIELDS = (
     "bmr",
     "tdee",
     "ideal_weight_kg",
+    "adjusted_weight_kg",
+    "practical_bmr",
+    "practical_tdee",
+    "recommended_water_ml",
     "target_calories",
     "recommended_protein_g",
     "recommended_carbs_g",
@@ -91,6 +96,9 @@ PROFILE_CONTEXT_FIELDS = (
     "has_diabetes",
     "has_cholesterol",
     "has_hypertension",
+    "has_b12_deficiency",
+    "has_iron_deficiency",
+    "has_magnesium_deficiency",
 )
 
 

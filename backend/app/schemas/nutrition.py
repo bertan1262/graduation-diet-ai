@@ -128,22 +128,27 @@ class BMRCalculationRequest(BaseModel):
     )
     calculation_basis: str = Field(
         default="current",
-        pattern="^(current|ideal)$",
-        description="'current' uses current weight TDEE; 'ideal' uses age-adjusted ideal weight TDEE",
+        pattern="^(current|ideal|adjusted)$",
+        description="'current' uses current weight TDEE; 'ideal' uses age-adjusted ideal weight TDEE; 'adjusted' uses Practical BMR TDEE (Adjusted Weight if BMI >= 30, Ideal Weight otherwise)",
     )
 
-    # Optional clinical risk flags from onboarding
+    # Optional clinical risk & micronutrient deficiency flags from onboarding / diet_app
     has_diabetes: bool = Field(default=False, description="Diabetes / Insulin resistance flag")
     has_cholesterol: bool = Field(default=False, description="Cholesterol / Hyperlipidemia flag")
     has_hypertension: bool = Field(default=False, description="Hypertension flag")
+    has_b12_deficiency: bool = Field(default=False, description="Vitamin B12 deficiency flag")
+    has_iron_deficiency: bool = Field(default=False, description="Iron deficiency flag")
+    has_magnesium_deficiency: bool = Field(default=False, description="Magnesium deficiency flag")
 
 
 class BMRCalculationResponse(BaseModel):
     # Current weight calculations
     bmi: float = Field(..., description="Body Mass Index (kg/m^2)")
+    bmi_category: str = Field(default="Normal", description="WHO clinical BMI classification label")
+    is_obese: bool = Field(default=False, description="True when BMI >= 30.0")
     bmr_formula_used: str = Field(
         ...,
-        description="'revised_harris_benedict' (BMI <= 30) or 'mifflin_st_jeor' (BMI > 30)",
+        description="'revised_harris_benedict' (BMI < 30) or 'mifflin_st_jeor' (BMI >= 30)",
     )
     bmr: float = Field(..., description="Basal Metabolic Rate for current weight (kcal/day)")
     tdee: float = Field(..., description="Total Daily Energy Expenditure for current weight (kcal/day)")
@@ -152,18 +157,58 @@ class BMRCalculationResponse(BaseModel):
     activity_level: str = Field(..., description="Resolved activity level category")
     activity_factor: float = Field(..., description="Numeric PAL activity multiplier used")
 
-    # Age-adjusted Ideal Weight calculations (from armağan clinical engine)
-    ideal_bmi_for_age: int = Field(..., description="Target BMI based on age bracket (21-25)")
+    # Age-adjusted Ideal Weight, Adjusted Weight (BMI >= 30) & Practical BMR (from diet_app)
+    ideal_bmi_for_age: int = Field(..., description="Target BMI based on age bracket (21-26)")
+    ideal_bmi_age_range: str = Field(default="", description="Age bracket label (e.g. '25-34 yaş', '65+ yaş')")
     ideal_weight_kg: float = Field(..., description="Ideal weight in kg for user's height and age")
     ideal_bmr: float = Field(..., description="BMR calculated using ideal weight (kcal/day)")
     ideal_tdee: float = Field(..., description="TDEE calculated using ideal weight (kcal/day)")
+    adjusted_weight_kg: Optional[float] = Field(
+        default=None,
+        description="Adjusted body weight when BMI >= 30: ((current - ideal) * 0.25) + ideal",
+    )
+    practical_bmr: float = Field(
+        default=0.0,
+        description="Practical BMR (24 * (1.0 male | 0.95 female) * adjusted_or_ideal_weight)",
+    )
+    practical_tdee: float = Field(default=0.0, description="TDEE using Practical BMR")
+    practical_bmr_formula: str = Field(default="", description="Human-readable Practical BMR formula string")
+    recommended_water_ml: int = Field(default=2000, description="Daily hydration target (weight_kg * 35 ml)")
+    clinical_risk_notes: List[str] = Field(default_factory=list, description="Active clinical & deficiency notes")
 
     # Final daily calorie & macro targets
-    calculation_basis: str = Field(..., description="Whether target_calories was based on 'current' or 'ideal' TDEE")
+    calculation_basis: str = Field(
+        ...,
+        description="Whether target_calories was based on 'current', 'ideal', or 'adjusted' TDEE",
+    )
     target_calories: float = Field(..., description="Recommended daily calorie intake (kcal/day)")
     recommended_protein_g: float = Field(..., description="Recommended daily protein (grams)")
     recommended_carbs_g: float = Field(..., description="Recommended daily carbohydrates (grams)")
     recommended_fat_g: float = Field(..., description="Recommended daily fats (grams)")
+
+
+class ClinicalRisksPayload(BaseModel):
+    diabetes: bool = False
+    cholesterol: bool = False
+    hypertension: bool = False
+    b12: bool = False
+    iron: bool = False
+    magnesium: bool = False
+
+
+class FoodExchangeWarning(BaseModel):
+    food_id: str
+    text: str
+    is_positive: bool
+
+
+class CustomFoodMacro(BaseModel):
+    label: Optional[str] = None
+    carb: float = Field(..., ge=0)
+    protein: float = Field(..., ge=0)
+    fat: float = Field(..., ge=0)
+    kcal: Optional[float] = Field(default=None, ge=0)
+    color_hex: Optional[str] = None
 
 
 class ExchangeCalculationRequest(BaseModel):
@@ -171,6 +216,15 @@ class ExchangeCalculationRequest(BaseModel):
         ...,
         description="Mapping of exchange group IDs to portion counts (e.g. {'milk': 2, 'bread': 3, 'meat': 4})",
     )
+    custom_macros: Optional[Dict[str, CustomFoodMacro]] = Field(
+        default=None,
+        description="Optional custom food exchange macro definitions",
+    )
+    clinical_risks: Optional[ClinicalRisksPayload] = Field(
+        default=None,
+        description="Optional active clinical risks & deficiencies for warning generation",
+    )
+    target_kcal: Optional[float] = Field(default=None, gt=0, description="Optional daily calorie target for delta")
 
 
 class ExchangeCalculationResponse(BaseModel):
@@ -178,3 +232,98 @@ class ExchangeCalculationResponse(BaseModel):
     carb: float
     protein: float
     fat: float
+    carb_kcal: float = 0.0
+    protein_kcal: float = 0.0
+    fat_kcal: float = 0.0
+    carb_pct: float = 0.0
+    protein_pct: float = 0.0
+    fat_pct: float = 0.0
+    remaining_kcal: Optional[float] = None
+    warnings: List[FoodExchangeWarning] = Field(default_factory=list)
+
+
+class FoodExchangeItem(BaseModel):
+    id: str
+    label: str
+    category: str
+    carb: float
+    protein: float
+    fat: float
+    kcal: float
+    color_hex: str
+
+
+class MealSlotInfo(BaseModel):
+    id: str
+    short_label: str
+    full_label: str
+    default_time: str
+
+
+class CaloriePresetInfo(BaseModel):
+    kcal: int
+    label: str
+    exchange_counts: Dict[str, float]
+
+
+class ClinicalRiskDescriptor(BaseModel):
+    id: str
+    label: str
+    quick_note: str
+    is_deficiency: bool
+
+
+class FoodsCatalogResponse(BaseModel):
+    foods: List[FoodExchangeItem]
+    meal_slots: List[MealSlotInfo]
+    calorie_presets: List[CaloriePresetInfo]
+    clinical_risks: List[ClinicalRiskDescriptor]
+
+
+class MealDistributionRequest(BaseModel):
+    exchange_counts: Dict[str, float] = Field(
+        default_factory=dict,
+        description="Daily exchange counts per food ID",
+    )
+    meal_matrix: Optional[Dict[str, Dict[str, float]]] = Field(
+        default=None,
+        description="Optional manual 6-slot matrix; if omitted or auto_distribute=True, Largest Remainder auto-distribution runs",
+    )
+    auto_distribute: bool = Field(
+        default=True,
+        description="When True (or meal_matrix is omitted), deterministically distributes 100% of exchange_counts across 6 meal slots",
+    )
+    custom_macros: Optional[Dict[str, CustomFoodMacro]] = None
+
+
+class MealSlotFoodItem(BaseModel):
+    food_id: str
+    label: str
+    portions: float
+    percentage: float
+    kcal: float
+    color_hex: str
+
+
+class MealSlotBreakdown(BaseModel):
+    slot_id: str
+    short_label: str
+    full_label: str
+    default_time: str
+    total_portions: float
+    total_kcal: float
+    items: List[MealSlotFoodItem]
+
+
+class MealDistributionTotals(BaseModel):
+    kcal: float
+    carb: float
+    protein: float
+    fat: float
+
+
+class MealDistributionResponse(BaseModel):
+    meal_matrix: Dict[str, Dict[str, float]]
+    slots: List[MealSlotBreakdown]
+    remaining_pool: Dict[str, float]
+    totals: MealDistributionTotals

@@ -18,13 +18,24 @@ from app.schemas.nutrition import (
     ExchangeCalculationRequest,
     ExchangeCalculationResponse,
     FoodItemDetection,
+    FoodsCatalogResponse,
+    MealDistributionRequest,
+    MealDistributionResponse,
     MealPlanDay,
     NutritionalInfo,
     PhotoAnalysisRequest,
     RecognitionResponse,
 )
 from app.services import ai_client
-from app.services.calculations import calculate_exchanges_total
+from app.services.exchanges import (
+    CALORIE_PRESETS,
+    CLINICAL_RISK_DESCRIPTORS,
+    DEFAULT_FOODS,
+    MEAL_SLOTS,
+    auto_distribute_exchanges,
+    calculate_exchanges_detailed,
+    compute_meal_distribution,
+)
 from app.services.meal_plan import build_weekly_meal_plan
 from app.services.profile_service import calculate_metrics, upsert_profile
 
@@ -174,14 +185,64 @@ def calculate_bmr_endpoint(
     return BMRCalculationResponse(**result)
 
 
+@router.get("/foods", response_model=FoodsCatalogResponse, tags=["Nutrition"])
+def get_foods_catalog():
+    """
+    Returns canonical Turkish food exchange definitions, 6 daily meal slots,
+    clinical calorie presets (1200-2200 kcal), and all 6 clinical risk descriptors.
+    """
+    return FoodsCatalogResponse(
+        foods=DEFAULT_FOODS,
+        meal_slots=MEAL_SLOTS,
+        calorie_presets=CALORIE_PRESETS,
+        clinical_risks=list(CLINICAL_RISK_DESCRIPTORS.values()),
+    )
+
+
 @router.post("/calculate-exchanges", response_model=ExchangeCalculationResponse, tags=["Nutrition"])
 def calculate_exchanges_endpoint(req: ExchangeCalculationRequest):
     """
-    Calculates total kcal, carbohydrate, protein, and fat grams from food exchange counts
-    (milk, milk_yy, bread, meat, egg_cheese, vegetable, fruit, fat, oil_seed).
+    Calculates total kcal, carbohydrate, protein, fat grams, macro energy percentages,
+    calorie delta, and clinical risk warnings from food exchange counts.
     """
-    totals = calculate_exchanges_total(req.exchange_counts)
-    return ExchangeCalculationResponse(**totals)
+    custom_macros = (
+        {k: v.model_dump(exclude_none=True) for k, v in req.custom_macros.items()}
+        if req.custom_macros
+        else None
+    )
+    risks = req.clinical_risks.model_dump() if req.clinical_risks else None
+    detailed = calculate_exchanges_detailed(
+        req.exchange_counts,
+        custom_macros=custom_macros,
+        clinical_risks=risks,
+        target_kcal=req.target_kcal,
+    )
+    return ExchangeCalculationResponse(**detailed)
+
+
+@router.post("/distribute-meals", response_model=MealDistributionResponse, tags=["Nutrition"])
+def distribute_meals_endpoint(req: MealDistributionRequest):
+    """
+    Deterministically distributes 100% of daily food exchange counts across 6 meal slots
+    (breakfast, snack1, lunch, snack2, dinner, snack3) in 0.5-portion increments using
+    Largest Remainder allocation, OR evaluates a manually provided 6-slot matrix.
+    """
+    custom_macros = (
+        {k: v.model_dump(exclude_none=True) for k, v in req.custom_macros.items()}
+        if req.custom_macros
+        else None
+    )
+    if req.auto_distribute or not req.meal_matrix:
+        matrix = auto_distribute_exchanges(req.exchange_counts, custom_macros=custom_macros)
+    else:
+        matrix = req.meal_matrix
+
+    breakdown = compute_meal_distribution(
+        matrix,
+        exchange_counts=req.exchange_counts or None,
+        custom_macros=custom_macros,
+    )
+    return MealDistributionResponse(**breakdown)
 
 
 @router.get("/meal-plan", response_model=List[MealPlanDay], tags=["Nutrition"])

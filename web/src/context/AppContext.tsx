@@ -1,0 +1,500 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  api,
+  clearTokens,
+  getAccessToken,
+  getApiBaseUrl,
+  setApiBaseUrl,
+  setTelemetryListener,
+} from '../api/client';
+import type {
+  BMRCalculationRequest,
+  BMRCalculationResponse,
+  ClinicalRisksPayload,
+  ExchangeCalculationResponse,
+  FoodsCatalogResponse,
+  HealthResponse,
+  LoggedMeal,
+  MealDistributionResponse,
+  MealSlotId,
+  ProfileRead,
+  TabKey,
+  TelemetryEntry,
+  UserDietContext,
+  UserRead,
+} from '../api/types';
+
+interface AppContextValue {
+  activeTab: TabKey;
+  setActiveTab: (tab: TabKey) => void;
+  isDarkMode: boolean;
+  toggleDarkMode: () => void;
+  phoneFrame: boolean;
+  togglePhoneFrame: () => void;
+  inspectorOpen: boolean;
+  setInspectorOpen: (open: boolean) => void;
+  apiBaseUrl: string;
+  updateApiBaseUrl: (url: string) => void;
+
+  health: HealthResponse | null;
+  healthError: string | null;
+  refreshHealth: () => Promise<void>;
+
+  user: UserRead | null;
+  savedProfile: ProfileRead | null;
+  setAuthSession: (user: UserRead) => void;
+  logout: () => void;
+  refreshAccount: () => Promise<void>;
+
+  fullName: string;
+  setFullName: (v: string) => void;
+  profileInput: BMRCalculationRequest;
+  setProfileInput: React.Dispatch<React.SetStateAction<BMRCalculationRequest>>;
+  clinicalResult: BMRCalculationResponse | null;
+  recalculateClinical: (override?: BMRCalculationRequest) => Promise<BMRCalculationResponse | null>;
+  saveProfileToDb: () => Promise<ProfileRead | null>;
+
+  foodsCatalog: FoodsCatalogResponse | null;
+  exchangeCounts: Record<string, number>;
+  setExchangeCounts: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  exchangeResult: ExchangeCalculationResponse | null;
+  recalculateExchanges: (
+    counts?: Record<string, number>,
+    targetOverride?: number
+  ) => Promise<ExchangeCalculationResponse | null>;
+  mealDistribution: MealDistributionResponse | null;
+  runAutoDistribute: (counts?: Record<string, number>) => Promise<MealDistributionResponse | null>;
+  updateMatrixCell: (slotId: MealSlotId, foodId: string, value: number) => Promise<void>;
+  polishedMeals: Record<string, string[]>;
+  polishedNotes: string;
+  setPolishedNotes: (v: string) => void;
+  isPolishingMenu: boolean;
+  polishMenuWithAI: (slotId?: MealSlotId) => Promise<void>;
+
+  todayMeals: LoggedMeal[];
+  addLoggedMeal: (meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => void;
+  removeLoggedMeal: (id: string) => void;
+  waterIntakeMl: number;
+  addWater: (deltaMl: number) => void;
+  resetWater: () => void;
+  buildDietContext: () => UserDietContext;
+  getClinicalRisks: () => ClinicalRisksPayload;
+
+  telemetry: TelemetryEntry[];
+  clearTelemetry: () => void;
+}
+
+const DEFAULT_PROFILE_INPUT: BMRCalculationRequest = {
+  weight_kg: 76,
+  height_cm: 178,
+  age: 24,
+  gender: 'male',
+  does_sports: true,
+  sports_days_per_week: 3,
+  activity_level: 'moderate',
+  activity_factor: 1.55,
+  goal: 'weight_loss',
+  calculation_basis: 'current',
+  has_diabetes: false,
+  has_cholesterol: false,
+  has_hypertension: false,
+  has_b12_deficiency: false,
+  has_iron_deficiency: false,
+  has_magnesium_deficiency: false,
+};
+
+const INITIAL_MEALS: LoggedMeal[] = [
+  {
+    id: 'seed-1',
+    name: 'Yulaflı Omlet & Lor Peyniri',
+    mealType: 'breakfast',
+    portionGrams: 220,
+    calories: 380,
+    proteinGrams: 28,
+    carbsGrams: 34,
+    fatGrams: 13,
+    loggedAt: '09:15',
+  },
+  {
+    id: 'seed-2',
+    name: 'Izgara Tavuk Göğsü & Kinoa Salatası',
+    mealType: 'lunch',
+    portionGrams: 330,
+    calories: 482,
+    proteinGrams: 54,
+    carbsGrams: 32,
+    fatGrams: 14,
+    loggedAt: '13:20',
+  },
+];
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    const saved = localStorage.getItem('dietai_dark_mode');
+    return saved ? saved === 'true' : true;
+  });
+  const [phoneFrame, setPhoneFrame] = useState<boolean>(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [apiBaseUrlState, setApiBaseUrlState] = useState<string>(getApiBaseUrl());
+
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+
+  const [user, setUser] = useState<UserRead | null>(null);
+  const [savedProfile, setSavedProfile] = useState<ProfileRead | null>(null);
+
+  const [fullName, setFullName] = useState<string>('Ali Eren Özer');
+  const [profileInput, setProfileInput] = useState<BMRCalculationRequest>(DEFAULT_PROFILE_INPUT);
+  const [clinicalResult, setClinicalResult] = useState<BMRCalculationResponse | null>(null);
+
+  const [foodsCatalog, setFoodsCatalog] = useState<FoodsCatalogResponse | null>(null);
+  const [exchangeCounts, setExchangeCounts] = useState<Record<string, number>>({
+    milk_yy: 2,
+    bread: 6.5,
+    meat: 3.5,
+    egg_cheese: 2,
+    vegetable: 3,
+    fruit: 3.5,
+    fat: 4,
+    oil_seed: 0.5,
+  });
+  const [exchangeResult, setExchangeResult] = useState<ExchangeCalculationResponse | null>(null);
+  const [mealDistribution, setMealDistribution] = useState<MealDistributionResponse | null>(null);
+  const [polishedMeals, setPolishedMeals] = useState<Record<string, string[]>>({});
+  const [polishedNotes, setPolishedNotes] = useState<string>('');
+  const [isPolishingMenu, setIsPolishingMenu] = useState<boolean>(false);
+
+  const [todayMeals, setTodayMeals] = useState<LoggedMeal[]>(INITIAL_MEALS);
+  const [waterIntakeMl, setWaterIntakeMl] = useState<number>(1500);
+  const [telemetry, setTelemetry] = useState<TelemetryEntry[]>([]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDarkMode);
+    localStorage.setItem('dietai_dark_mode', String(isDarkMode));
+  }, [isDarkMode]);
+
+  useEffect(() => {
+    setTelemetryListener((entry) => {
+      setTelemetry((prev) => [entry, ...prev].slice(0, 50));
+    });
+    return () => setTelemetryListener(null);
+  }, []);
+
+  const getClinicalRisks = useCallback(
+    (): ClinicalRisksPayload => ({
+      diabetes: Boolean(profileInput.has_diabetes),
+      cholesterol: Boolean(profileInput.has_cholesterol),
+      hypertension: Boolean(profileInput.has_hypertension),
+      b12: Boolean(profileInput.has_b12_deficiency),
+      iron: Boolean(profileInput.has_iron_deficiency),
+      magnesium: Boolean(profileInput.has_magnesium_deficiency),
+    }),
+    [profileInput]
+  );
+
+  const refreshHealth = useCallback(async () => {
+    try {
+      const h = await api.health();
+      setHealth(h);
+      setHealthError(null);
+    } catch (err) {
+      setHealth(null);
+      setHealthError(err instanceof Error ? err.message : 'Backend çevrimdışı');
+    }
+  }, []);
+
+  const recalculateClinical = useCallback(
+    async (override?: BMRCalculationRequest) => {
+      const payload = override ?? profileInput;
+      try {
+        const res = await api.calculateBmr(payload);
+        setClinicalResult(res);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [profileInput]
+  );
+
+  const recalculateExchanges = useCallback(
+    async (counts?: Record<string, number>, targetOverride?: number) => {
+      const activeCounts = counts ?? exchangeCounts;
+      const target = targetOverride ?? clinicalResult?.target_calories ?? 1800;
+      try {
+        const res = await api.calculateExchanges({
+          exchange_counts: activeCounts,
+          clinical_risks: getClinicalRisks(),
+          target_kcal: target,
+        });
+        setExchangeResult(res);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [exchangeCounts, clinicalResult, getClinicalRisks]
+  );
+
+  const runAutoDistribute = useCallback(
+    async (counts?: Record<string, number>) => {
+      const activeCounts = counts ?? exchangeCounts;
+      try {
+        const res = await api.distributeMeals({
+          exchange_counts: activeCounts,
+          auto_distribute: true,
+        });
+        setMealDistribution(res);
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [exchangeCounts]
+  );
+
+  const updateMatrixCell = useCallback(
+    async (slotId: MealSlotId, foodId: string, value: number) => {
+      const currentMatrix = mealDistribution?.meal_matrix ?? {
+        breakfast: {},
+        snack1: {},
+        lunch: {},
+        snack2: {},
+        dinner: {},
+        snack3: {},
+      };
+      const nextMatrix: Record<string, Record<string, number>> = {
+        ...currentMatrix,
+        [slotId]: {
+          ...(currentMatrix[slotId] ?? {}),
+          [foodId]: Math.max(0, value),
+        },
+      };
+      try {
+        const res = await api.distributeMeals({
+          exchange_counts: exchangeCounts,
+          meal_matrix: nextMatrix,
+          auto_distribute: false,
+        });
+        setMealDistribution(res);
+      } catch {
+        // telemetry logs error
+      }
+    },
+    [mealDistribution, exchangeCounts]
+  );
+
+  const polishMenuWithAI = useCallback(
+    async (slotId?: MealSlotId) => {
+      let matrix = mealDistribution?.meal_matrix;
+      if (!matrix) {
+        const dist = await runAutoDistribute();
+        matrix = dist?.meal_matrix;
+      }
+      if (!matrix) return;
+      setIsPolishingMenu(true);
+      try {
+        const res = await api.polishMenu({
+          meal_matrix: matrix,
+          slot_id: slotId,
+          target_kcal: clinicalResult?.target_calories,
+          gender: profileInput.gender,
+          age: profileInput.age,
+          clinical_risks: getClinicalRisks() as unknown as Record<string, boolean>,
+        });
+        if (slotId) {
+          setPolishedMeals((prev) => ({ ...prev, [slotId]: res.meals[slotId] ?? [] }));
+        } else {
+          setPolishedMeals(res.meals);
+          if (res.suggested_notes) setPolishedNotes(res.suggested_notes);
+        }
+      } finally {
+        setIsPolishingMenu(false);
+      }
+    },
+    [mealDistribution, runAutoDistribute, clinicalResult, profileInput, getClinicalRisks]
+  );
+
+  const refreshAccount = useCallback(async () => {
+    if (!getAccessToken()) {
+      setUser(null);
+      setSavedProfile(null);
+      return;
+    }
+    try {
+      const me = await api.me();
+      setUser(me);
+      try {
+        const prof = await api.getMyProfile();
+        setSavedProfile(prof);
+        if (prof.full_name) setFullName(prof.full_name);
+        const syncedInput: BMRCalculationRequest = {
+          weight_kg: prof.weight_kg,
+          height_cm: prof.height_cm,
+          age: prof.age,
+          gender: prof.gender,
+          does_sports: prof.does_sports,
+          sports_days_per_week: prof.sports_days_per_week,
+          activity_level: prof.activity_level as BMRCalculationRequest['activity_level'],
+          activity_factor: prof.activity_factor,
+          goal: prof.goal,
+          calculation_basis: prof.calculation_basis,
+          has_diabetes: prof.has_diabetes,
+          has_cholesterol: prof.has_cholesterol,
+          has_hypertension: prof.has_hypertension,
+          has_b12_deficiency: prof.has_b12_deficiency,
+          has_iron_deficiency: prof.has_iron_deficiency,
+          has_magnesium_deficiency: prof.has_magnesium_deficiency,
+        };
+        setProfileInput(syncedInput);
+        await recalculateClinical(syncedInput);
+      } catch {
+        setSavedProfile(null);
+      }
+    } catch {
+      clearTokens();
+      setUser(null);
+      setSavedProfile(null);
+    }
+  }, [recalculateClinical]);
+
+  const saveProfileToDb = useCallback(async () => {
+    if (!user) return null;
+    const prof = await api.updateMyProfile({ ...profileInput, full_name: fullName || undefined });
+    setSavedProfile(prof);
+    const me = await api.me();
+    setUser(me);
+    await recalculateClinical(profileInput);
+    return prof;
+  }, [user, profileInput, fullName, recalculateClinical]);
+
+  // Initial bootstrap: health + foods catalog + initial clinical & exchange calculations + auth
+  useEffect(() => {
+    (async () => {
+      await refreshHealth();
+      try {
+        const catalog = await api.getFoodsCatalog();
+        setFoodsCatalog(catalog);
+      } catch {
+        // backend may be offline
+      }
+      await recalculateClinical(DEFAULT_PROFILE_INPUT);
+      await recalculateExchanges();
+      await runAutoDistribute();
+      await refreshAccount();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const addLoggedMeal = useCallback((meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => {
+    const now = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    setTodayMeals((prev) => [{ ...meal, id: `meal-${Date.now()}`, loggedAt: now }, ...prev]);
+  }, []);
+
+  const removeLoggedMeal = useCallback((id: string) => {
+    setTodayMeals((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
+  const buildDietContext = useCallback((): UserDietContext => {
+    const consumedCalories = Math.round(todayMeals.reduce((acc, m) => acc + m.calories, 0));
+    const consumedProtein = Math.round(todayMeals.reduce((acc, m) => acc + m.proteinGrams, 0));
+    const consumedCarbs = Math.round(todayMeals.reduce((acc, m) => acc + m.carbsGrams, 0));
+    const consumedFat = Math.round(todayMeals.reduce((acc, m) => acc + m.fatGrams, 0));
+
+    const targetCalories = Math.round(clinicalResult?.target_calories ?? 2000);
+    return {
+      targetCalories,
+      consumedCalories,
+      remainingCalories: Math.max(0, targetCalories - consumedCalories),
+      consumedProtein,
+      targetProtein: Math.round(clinicalResult?.recommended_protein_g ?? 150),
+      consumedCarbs,
+      targetCarbs: Math.round(clinicalResult?.recommended_carbs_g ?? 200),
+      consumedFat,
+      targetFat: Math.round(clinicalResult?.recommended_fat_g ?? 65),
+      waterIntakeMl,
+      waterGoalMl: clinicalResult?.recommended_water_ml ?? 2500,
+      goal: profileInput.goal ?? 'maintenance',
+      currentWeightKg: profileInput.weight_kg,
+      targetWeightKg: clinicalResult?.ideal_weight_kg,
+      bmr: Math.round(clinicalResult?.bmr ?? 1750),
+      recentMealNames: todayMeals.slice(0, 5).map((m) => m.name),
+    };
+  }, [todayMeals, clinicalResult, waterIntakeMl, profileInput]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        activeTab,
+        setActiveTab,
+        isDarkMode,
+        toggleDarkMode: () => setIsDarkMode((d) => !d),
+        phoneFrame,
+        togglePhoneFrame: () => setPhoneFrame((p) => !p),
+        inspectorOpen,
+        setInspectorOpen,
+        apiBaseUrl: apiBaseUrlState,
+        updateApiBaseUrl: (url) => {
+          setApiBaseUrl(url);
+          setApiBaseUrlState(getApiBaseUrl());
+        },
+        health,
+        healthError,
+        refreshHealth,
+        user,
+        savedProfile,
+        setAuthSession: (u) => {
+          setUser(u);
+          void refreshAccount();
+        },
+        logout: () => {
+          clearTokens();
+          setUser(null);
+          setSavedProfile(null);
+        },
+        refreshAccount,
+        fullName,
+        setFullName,
+        profileInput,
+        setProfileInput,
+        clinicalResult,
+        recalculateClinical,
+        saveProfileToDb,
+        foodsCatalog,
+        exchangeCounts,
+        setExchangeCounts,
+        exchangeResult,
+        recalculateExchanges,
+        mealDistribution,
+        runAutoDistribute,
+        updateMatrixCell,
+        polishedMeals,
+        polishedNotes,
+        setPolishedNotes,
+        isPolishingMenu,
+        polishMenuWithAI,
+        todayMeals,
+        addLoggedMeal,
+        removeLoggedMeal,
+        waterIntakeMl,
+        addWater: (delta) => setWaterIntakeMl((w) => Math.max(0, w + delta)),
+        resetWater: () => setWaterIntakeMl(0),
+        buildDietContext,
+        getClinicalRisks,
+        telemetry,
+        clearTelemetry: () => setTelemetry([]),
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

@@ -38,8 +38,12 @@ class ProfileRead(BaseModel):
     has_diabetes: bool
     has_cholesterol: bool
     has_hypertension: bool
+    has_b12_deficiency: bool = False
+    has_iron_deficiency: bool = False
+    has_magnesium_deficiency: bool = False
 
     bmi: float
+    is_obese: bool = False
     bmr_formula_used: str
     bmr: float
     tdee: float
@@ -48,6 +52,10 @@ class ProfileRead(BaseModel):
     ideal_weight_kg: float
     ideal_bmr: float
     ideal_tdee: float
+    adjusted_weight_kg: Optional[float] = None
+    practical_bmr: Optional[float] = None
+    practical_tdee: Optional[float] = None
+    recommended_water_ml: int = 2000
 
     target_calories: float
     recommended_protein_g: float

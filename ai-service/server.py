@@ -5,11 +5,12 @@ from pydantic import BaseModel
 
 from chatbot.guardrails import DietaryChatbotService
 from cv_engine.detector import FoodDetectorEngine
+from llm_client import get_base_api_url, list_loaded_models
 
 app = FastAPI(
     title="DietAI - AI & CV Service",
-    description="Local LLM (Ollama) chatbot and food recognition service",
-    version="1.1.0",
+    description="Universal OpenAI-compatible (LM Studio / Ollama) chatbot and food recognition service",
+    version="1.2.0",
 )
 
 chatbot_service = DietaryChatbotService()
@@ -42,8 +43,18 @@ class ChatbotRequest(BaseModel):
 
 # ---- Kapılar ----
 @app.get("/health")
-def health():
-    return {"status": "ok", "service": "ai-service"}
+async def health():
+    base_url = get_base_api_url()
+    reachable, loaded_models = await list_loaded_models(base_url)
+    return {
+        "status": "ok",
+        "service": "ai-service",
+        "base_api_url": base_url,
+        "llm_server_reachable": reachable,
+        "loaded_models": loaded_models,
+        "chat_model": chatbot_service.model,
+        "vision_model": cv_engine.model,
+    }
 
 
 @app.post("/api/v1/cv/detect")

@@ -15,6 +15,10 @@ from app.schemas.chat import (
     ChatHistoryResponse,
     ChatRequest,
     ChatResponse,
+    ExtractProfileRequest,
+    ExtractProfileResponse,
+    MenuPolishRequest,
+    MenuPolishResponse,
     SuggestedMeal,
     UserDietContext,
 )
@@ -27,7 +31,15 @@ from app.services.chat_history import (
     new_session_id,
 )
 from app.services.guardrails import MEDICAL_REFUSAL_MESSAGE, evaluate_message
-from app.services.prompt_builder import build_chat_payload
+from app.services.prompt_builder import (
+    build_chat_payload,
+    build_deterministic_menu_fallback,
+    build_extract_profile_payload,
+    build_menu_polish_payload,
+    extract_json_object,
+    extract_profile_deterministic,
+    parse_polished_menu_response,
+)
 
 logger = logging.getLogger("dietai.chat")
 
@@ -260,3 +272,100 @@ async def clear_chat_history(
     user_id = user.user_id if user is not None else None
     deleted = await store.delete_turns(user_id=user_id, session_id=session_id)
     return ChatDeleteResponse(deleted_turns=deleted)
+
+
+@router.post("/polish-menu", response_model=MenuPolishResponse)
+async def polish_menu(
+    payload: MenuPolishRequest,
+    request: Request,
+    user: Optional[UserSnapshot] = Depends(get_optional_user_snapshot),
+):
+    """
+    Ported from DietAssist Pro (diet_app): converts a 6-slot food exchange matrix
+    into natural Turkish home-cookable meal items without altering portion counts.
+    Supports full-day polishing or single-slot regeneration (`slot_id`).
+    """
+    request_id = get_request_id(request)
+    profile = user.profile if user is not None else None
+    risks = payload.clinical_risks or profile
+    ai_payload = build_menu_polish_payload(
+        request_id=request_id,
+        meal_matrix=payload.meal_matrix,
+        target_kcal=payload.target_kcal or (profile.get("target_calories") if profile else None),
+        gender=payload.gender or (profile.get("gender") if profile else None),
+        age=payload.age or (profile.get("age") if profile else None),
+        clinical_risks=risks,
+        slot_id=payload.slot_id,
+        custom_style_note=payload.custom_style_note,
+    )
+
+    try:
+        completion = await ai_client.request_chat_completion(ai_payload)
+        parsed = parse_polished_menu_response(
+            completion.text,
+            meal_matrix=payload.meal_matrix,
+            slot_id=payload.slot_id,
+        )
+        if parsed is not None:
+            return MenuPolishResponse(
+                meals=parsed["meals"],
+                suggested_notes=parsed["suggested_notes"],
+                model=completion.model,
+                ai_available=True,
+            )
+        logger.warning("Menu polish response was not valid JSON [%s]; using deterministic fallback.", request_id)
+    except ai_client.AIServiceError as exc:
+        logger.warning("AI menu polish failed [%s]: %s", request_id, exc)
+        if not settings.AI_MOCK_FALLBACK:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI service is currently unavailable",
+            )
+
+    fallback = build_deterministic_menu_fallback(payload.meal_matrix, clinical_risks=risks)
+    meals = {payload.slot_id: fallback["meals"].get(payload.slot_id, [])} if payload.slot_id else fallback["meals"]
+    return MenuPolishResponse(
+        meals=meals,
+        suggested_notes=fallback["suggested_notes"],
+        model="deterministic-exchange-mapper",
+        ai_available=False,
+    )
+
+
+@router.post("/extract-profile", response_model=ExtractProfileResponse)
+async def extract_profile_from_text(
+    payload: ExtractProfileRequest,
+    request: Request,
+):
+    """
+    Ported from DietAssist Pro (diet_app): extracts structured anthropometric & clinical risk
+    fields from free-form Turkish text (e.g. 'Kadın, 28 yaş, 65 kg, 168 cm, B12 eksikliği var').
+    """
+    request_id = get_request_id(request)
+    deterministic = extract_profile_deterministic(payload.text)
+    ai_payload = build_extract_profile_payload(request_id=request_id, text=payload.text)
+
+    try:
+        completion = await ai_client.request_chat_completion(ai_payload)
+        obj = extract_json_object(completion.text)
+        if obj:
+            merged = dict(deterministic)
+            for key in (
+                "full_name", "gender", "age", "weight_kg", "height_cm", "activity_factor", "goal",
+                "has_diabetes", "has_cholesterol", "has_hypertension",
+                "has_b12_deficiency", "has_iron_deficiency", "has_magnesium_deficiency",
+            ):
+                val = obj.get(key)
+                if val is not None and val != "":
+                    if key == "height_cm" and isinstance(val, (int, float)) and 0 < val < 3.0:
+                        val = round(val * 100.0, 1)
+                    if key == "gender" and str(val).lower() not in ("male", "female"):
+                        continue
+                    if key == "goal" and str(val).lower() not in ("weight_loss", "muscle_gain", "maintenance"):
+                        continue
+                    merged[key] = val
+            return ExtractProfileResponse(**merged, model=completion.model, ai_available=True)
+    except ai_client.AIServiceError as exc:
+        logger.warning("AI profile extract failed [%s]: %s", request_id, exc)
+
+    return ExtractProfileResponse(**deterministic, model="regex-fallback", ai_available=False)

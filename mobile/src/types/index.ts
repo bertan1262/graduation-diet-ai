@@ -128,7 +128,7 @@ export interface DailyAnalyticsRecord {
 
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active' | 'very_active';
 export type DietaryGoal = 'weight_loss' | 'muscle_gain' | 'maintenance';
-export type CalculationBasis = 'current' | 'ideal';
+export type CalculationBasis = 'current' | 'ideal' | 'adjusted';
 
 export interface BMRCalculationRequest {
   weight_kg: number;
@@ -144,19 +144,31 @@ export interface BMRCalculationRequest {
   has_diabetes?: boolean;
   has_cholesterol?: boolean;
   has_hypertension?: boolean;
+  has_b12_deficiency?: boolean;
+  has_iron_deficiency?: boolean;
+  has_magnesium_deficiency?: boolean;
 }
 
 export interface BMRCalculationResponse {
   bmi: number;
+  bmi_category?: string;
+  is_obese?: boolean;
   bmr_formula_used: 'revised_harris_benedict' | 'mifflin_st_jeor' | string;
   bmr: number;
   tdee: number;
   activity_level: string;
   activity_factor: number;
   ideal_bmi_for_age: number;
+  ideal_bmi_age_range?: string;
   ideal_weight_kg: number;
   ideal_bmr: number;
   ideal_tdee: number;
+  adjusted_weight_kg?: number | null;
+  practical_bmr?: number;
+  practical_tdee?: number;
+  practical_bmr_formula?: string;
+  recommended_water_ml?: number;
+  clinical_risk_notes?: string[];
   calculation_basis: CalculationBasis;
   target_calories: number;
   recommended_protein_g: number;
