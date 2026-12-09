@@ -37,9 +37,12 @@ services:
       PORT: 8000
     ports:
       - "8000:8000"
+    volumes:
+      - ./web/dist:/web/dist:ro
     depends_on:
       - postgres
       - mongodb
+      - ai-service
 
   ai-service:
     build:
@@ -47,13 +50,14 @@ services:
       dockerfile: Dockerfile
     container_name: diet_ai_ai_service
     restart: on-failure
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       PORT: 8001
       BASE_API_URL: ${BASE_API_URL:-http://host.docker.internal:1234/v1}
       API_KEY: ${API_KEY:-}
       CHAT_MODEL: ${CHAT_MODEL:-auto}
       VISION_MODEL: ${VISION_MODEL:-auto}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-your_gemini_api_key}
     ports:
       - "8001:8001"
 
