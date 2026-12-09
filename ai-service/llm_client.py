@@ -14,6 +14,7 @@ from `GET /v1/models` when CHAT_MODEL/VISION_MODEL is empty or 'auto', and strip
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
@@ -27,8 +28,11 @@ def normalize_base_api_url(raw: Optional[str]) -> str:
     url = (raw or "").strip().rstrip("/")
     if not url:
         return "http://127.0.0.1:1234/v1"
-    if not url.endswith("/v1"):
-        url = f"{url}/v1"
+    # Only auto-append /v1 when the user provided a bare host (e.g. http://127.0.0.1:1234).
+    # Preserve explicit external paths like /v1, /api/v1, /v1beta/openai, /openai/v1.
+    parsed = urlparse(url)
+    if parsed.path in ("", "/"):
+        return f"{url}/v1"
     return url
 
 

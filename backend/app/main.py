@@ -60,8 +60,10 @@ app.add_middleware(
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
-# Optional same-origin mount for the unified /web SPA (built via `cd web && npm run build`)
-_WEB_DIST_DIR = Path(__file__).resolve().parents[2] / "web" / "dist"
+# Optional same-origin mount for the unified /web SPA (local or Docker volume)
+_LOCAL_WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+_DOCKER_WEB_DIST = Path("/web/dist")
+_WEB_DIST_DIR = _LOCAL_WEB_DIST if (_LOCAL_WEB_DIST / "index.html").is_file() else _DOCKER_WEB_DIST
 if (_WEB_DIST_DIR / "index.html").is_file():
     _assets_dir = _WEB_DIST_DIR / "assets"
     if _assets_dir.is_dir():
