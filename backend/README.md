@@ -5,9 +5,10 @@ Welcome to the **DietAI Backend** directory (`/backend`). This README is the **s
 2. **AI & CV Service (`@Eren`)** — exact HTTP JSON contracts (`GET /health`, `POST /api/v1/llm/chat`, `POST /api/v1/cv/detect`), how the backend builds `system_prompt` + `messages[]` from PostgreSQL + MongoDB + Mobile, and what `/ai-service` needs to implement next.
 
 ### ✅ Current Integration Status (Latest Commits)
-* **Mobile (`/mobile`):** Merged into this branch (`frontend-and-mobile` up to `9325929`) — Bento Dashboard, 3-phase onboarding with dual BMR engine, hardware `expo-secure-store` JWT + auto-refresh, barcode scanner, recipe builder, allergen guardrails, and daily midnight rollover.
-* **Backend (`/backend`):** Complete & verified (`12/12` `pytest` tests passing) — Polyglot DB (PostgreSQL 16 + MongoDB 7.0 with in-memory dev fallback), JWT Auth, Onboarding Profile persistence, Clinical BMR/TDEE/Exchanges, Turkish accent-insensitive Guardrails, MongoDB Chat Memory (`last 10 turns`), Dynamic System Prompt Builder, Photo CV Proxy, and `RequestContextMiddleware`.
-* **AI Service (`/ai-service`):** Next to build — scaffold exists at `ai-service/server.py`; follow **Section 4** below to plug in the local LLM and food vision detector.
+* **Mobile (`/mobile`):** Preserved original screen/store architecture (`frontend-and-mobile`) + surgical iOS ATS (`NSAllowsLocalNetworking`) & `bundleIdentifier` for direct Xcode USB native builds, plus synced clinical fallback formulas.
+* **Backend (`/backend`):** Complete & verified (`17/17` `pytest` tests passing) — Polyglot DB (PostgreSQL 16 with idempotent column upgrades + MongoDB 7.0 with in-memory fallback), JWT Auth, upgraded `diet_app` Clinical Engine (`BMI >= 30` Mifflin cutoff, `65+` Ideal BMI, Adjusted Body Weight, Practical BMR, `35 ml/kg` Hydration, 6 Clinical Risks/Deficiencies, 1200–2200 kcal Presets, Largest Remainder 6-slot Meal Auto-Distributor), Turkish Food Exchange Prompt Builder, AI Menu Polisher (`/chat/polish-menu`), Free-Text Profile Extractor (`/chat/extract-profile`), Medical Guardrails, Photo CV Proxy, and same-origin `/app` Web UI mount.
+* **AI Service (`/ai-service`):** Complete universal OpenAI-compatible runner (`llm_client.py`) configured via `BASE_API_URL` / `API_KEY` / `CHAT_MODEL` / `VISION_MODEL` — supports **LM Studio**, **Ollama**, and external OpenAI-compatible APIs (OpenRouter, Groq, Gemini OpenAI-compat).
+* **Web App (`/web`):** Mobile-matched React/TypeScript/Tailwind SPA & PWA served at `/app` with live API Telemetry Inspector and inline 4-stage chat workflow cards.
 
 ---
 
@@ -73,8 +74,8 @@ backend/
 │   │           ├── health.py          # GET  /api/v1/health (checks chat store & AI service reachability)
 │   │           ├── auth.py            # POST /register, /login, /refresh | GET /me
 │   │           ├── users.py           # GET & PUT /api/v1/users/me/profile
-│   │           ├── nutrition.py       # POST /calculate-bmr, /analyze-photo, /calculate-exchanges | GET /meal-plan
-│   │           └── chat.py            # POST /message | GET & DELETE /history
+│   │           ├── nutrition.py       # POST /calculate-bmr, /analyze-photo, /calculate-exchanges, /distribute-meals | GET /foods, /meal-plan
+│   │           └── chat.py            # POST /message, /polish-menu, /extract-profile | GET & DELETE /history
 │   ├── models/                        # 🗄️ DATABASE LAYER (SQLAlchemy 2.0 + Beanie ODM)
 │   │   ├── database.py                # PostgreSQL engine/session + MongoDB Motor/Beanie init
 │   │   ├── user.py                    # PostgreSQL: `users` & `user_profiles`
@@ -86,7 +87,8 @@ backend/
 │   │   ├── nutrition.py               # BMR, Photo Recognition & MealPlan schemas
 │   │   └── chat.py                    # ChatRequest, ChatResponse, UserDietContext, ChatHistoryResponse
 │   └── services/                      # 🧠 BUSINESS LOGIC & AI ORCHESTRATION
-│       ├── calculations.py            # BMI, Smart BMR Switch (Harris-Benedict / Mifflin), TDEE, Exchanges
+│       ├── calculations.py            # BMI, Smart BMR (BMI >= 30 Mifflin / < 30 Harris-Benedict), Adjusted Weight, Practical BMR, Hydration
+│       ├── exchanges.py               # 9 Turkish food exchanges, 1200-2200 kcal presets, 6-risk warnings & Largest Remainder 6-slot distributor
 │       ├── profile_service.py         # Upserts onboarding answers + clinical metrics into PostgreSQL
 │       ├── guardrails.py              # Turkish accent-insensitive medical block & sensitive-topic detector
 │       ├── chat_history.py            # Loads/saves last chat turns in MongoDB (with automatic in-memory fallback)
