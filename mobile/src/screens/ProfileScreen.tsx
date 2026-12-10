@@ -17,6 +17,8 @@ import { apiService } from '../services/api';
 import { OnboardingScreen } from './OnboardingScreen';
 import { DIET_TYPES } from '../components/onboarding/OnboardingConstants';
 import { refreshSeedWeightLogs, useLiveToday } from '../utils/dateUtils';
+import { AuthCard } from '../components/profile/AuthCard';
+import { ClinicalSummaryCard } from '../components/profile/ClinicalSummaryCard';
 
 export const ProfileScreen: React.FC = () => {
   const userProfile = useDietStore((state) => state.userProfile);
@@ -518,6 +520,9 @@ export const ProfileScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
+      {/* DietAI Cloud Account Authentication & Sync Card */}
+      <AuthCard />
+
       {/* Weekly Weight Check-In & Adaptive Calorie Calibration Card */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
@@ -999,6 +1004,9 @@ export const ProfileScreen: React.FC = () => {
           </View>
         </View>
       </View>
+
+      {/* Upgraded DietAssist Clinical Summary Card */}
+      <ClinicalSummaryCard />
 
       {/* Allergies & Dietary Preferences */}
       <View style={styles.card}>

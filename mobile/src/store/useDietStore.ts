@@ -63,9 +63,10 @@ interface DietStoreState {
   customWeekPlan: DayPlan[] | null;
 
   // Actions
-  addMeal: (meal: Omit<LoggedMealItem, 'id' | 'loggedAt'>) => void;
+  addMeal: (meal: Omit<LoggedMealItem, 'id' | 'loggedAt'>) => LoggedMealItem;
   updateMeal: (id: string, updatedFields: Partial<LoggedMealItem>) => void;
   removeMeal: (id: string) => void;
+  setTodayMeals: (meals: LoggedMealItem[]) => void;
   addWater: (amountMl?: number) => void;
   resetWater: () => void;
   updateProfile: (profile: Partial<UserProfile>) => void;
@@ -79,6 +80,7 @@ interface DietStoreState {
   checkAndRollOverDay: () => void;
   addChatMessage: (message: ChatMessage) => void;
   updateChatMessage: (id: string, patch: Partial<ChatMessage>) => void;
+  setChatMessages: (messages: ChatMessage[]) => void;
   clearChatMessages: () => void;
   setCustomWeekPlan: (plan: DayPlan[]) => void;
   updateDayMeal: (dayIndex: number, mealType: MealType, meal: MealRecipe) => void;
@@ -256,6 +258,11 @@ export const useDietStore = create<DietStoreState>()(
           ),
         })),
 
+      setChatMessages: (messages) =>
+        set({
+          chatMessages: messages.length > 0 ? messages : INITIAL_CHAT_MESSAGES,
+        }),
+
       clearChatMessages: () =>
         set({
           chatMessages: INITIAL_CHAT_MESSAGES,
@@ -288,13 +295,14 @@ export const useDietStore = create<DietStoreState>()(
           fiberGrams: estimatedFiber,
           sugarGrams: estimatedSugar,
           sodiumMg: estimatedSodium,
-          id: `meal-${Date.now()}`,
+          id: `meal-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           loggedAt: timeNow,
         };
 
         set((state) => ({
           todayMeals: [createdItem, ...state.todayMeals],
         }));
+        return createdItem;
       },
 
       updateMeal: (id, updatedFields) => {
@@ -309,6 +317,10 @@ export const useDietStore = create<DietStoreState>()(
         set((state) => ({
           todayMeals: state.todayMeals.filter((m) => m.id !== id),
         }));
+      },
+
+      setTodayMeals: (meals) => {
+        set({ todayMeals: meals });
       },
 
       addWater: (amountMl = 250) => {
@@ -358,6 +370,7 @@ export const useDietStore = create<DietStoreState>()(
                 pendingAnalysis: {
                   status: 'ready',
                   imageUri,
+                  plateName: res.plateName ?? null,
                   detectedFood: res.detectedFoods[0],
                   detectedFoods: res.detectedFoods,
                 },
@@ -368,6 +381,7 @@ export const useDietStore = create<DietStoreState>()(
                 pendingAnalysis: {
                   status: 'ready',
                   imageUri,
+                  plateName: 'Izgara Tavuk & Kinoa Tabağı',
                   detectedFoods: [
                     {
                       id: 'bg-item-1',
@@ -383,6 +397,10 @@ export const useDietStore = create<DietStoreState>()(
                         sugarGrams: 0,
                         sodiumMg: 340,
                       },
+                      ingredients: [
+                        { name: 'Tavuk göğsü', grams: 165, calories: 272 },
+                        { name: 'Zeytinyağı & baharat marine', grams: 15, calories: 25 },
+                      ],
                     },
                     {
                       id: 'bg-item-2',
@@ -398,6 +416,12 @@ export const useDietStore = create<DietStoreState>()(
                         sugarGrams: 2.4,
                         sodiumMg: 210,
                       },
+                      ingredients: [
+                        { name: 'Haşlanmış kinoa', grams: 80, calories: 96 },
+                        { name: 'Akdeniz yeşilliği & roka', grams: 35, calories: 10 },
+                        { name: 'Çeri domates & salatalık', grams: 25, calories: 8 },
+                        { name: 'Zeytinyağlı nar ekşili sos', grams: 10, calories: 71 },
+                      ],
                     },
                   ],
                 },

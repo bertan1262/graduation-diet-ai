@@ -462,3 +462,290 @@ def test_barcode_and_qr_scanner_endpoints(client: TestClient, monkeypatch: pytes
 
     r5 = client.post("/api/v1/nutrition/scan-code", json={"code": "9999999999999"})
     assert r5.status_code == 404
+
+
+def test_meal_logging_crud_and_user_isolation(client: TestClient):
+    # 1. Auth required for all meal log endpoints
+    assert client.get("/api/v1/nutrition/meals/today").status_code == 401
+    assert client.post(
+        "/api/v1/nutrition/meals",
+        json={"name": "Mantı", "calories": 400, "protein_grams": 15, "carbs_grams": 55, "fat_grams": 14},
+    ).status_code == 401
+    assert client.delete("/api/v1/nutrition/meals/1").status_code == 401
+
+    # Register two separate users to test ownership isolation
+    u1 = client.post(
+        "/api/v1/auth/register",
+        json={"username": "meal_user_1", "email": "meal1@example.com", "password": "strongpassword123"},
+    ).json()
+    u2 = client.post(
+        "/api/v1/auth/register",
+        json={"username": "meal_user_2", "email": "meal2@example.com", "password": "strongpassword123"},
+    ).json()
+    h1 = {"Authorization": f"Bearer {u1['access_token']}"}
+    h2 = {"Authorization": f"Bearer {u2['access_token']}"}
+
+    # 2. Log single-item meal -> 201 Created
+    c1 = client.post(
+        "/api/v1/nutrition/meals",
+        json={
+            "name": "Yoğurtlu Mantı",
+            "meal_type": "lunch",
+            "portion_grams": 250,
+            "calories": 438,
+            "protein_grams": 16.3,
+            "carbs_grams": 57.5,
+            "fat_grams": 15.5,
+            "fiber_grams": 3.0,
+        },
+        headers=h1,
+    )
+    assert c1.status_code == 201
+    m1 = c1.json()
+    assert m1["name"] == "Yoğurtlu Mantı"
+    assert m1["meal_type"] == "lunch"
+    assert m1["portion_grams"] == 250.0
+    assert m1["total_calories"] == 438.0
+    assert m1["total_fiber_g"] == 3.0
+
+    # 3. Log multi-item meal -> 201 Created
+    c2 = client.post(
+        "/api/v1/nutrition/meals",
+        json={
+            "name": "Türk Kahvaltı Tabağı",
+            "meal_type": "breakfast",
+            "portion_grams": 180,
+            "calories": 320,
+            "protein_grams": 18.0,
+            "carbs_grams": 22.0,
+            "fat_grams": 16.0,
+            "fiber_grams": 2.5,
+            "items": [
+                {
+                    "food_name": "Haşlanmış Yumurta",
+                    "portion_grams": 110,
+                    "confidence_score": 0.95,
+                    "calories": 170,
+                    "protein_grams": 14.0,
+                    "carbs_grams": 1.2,
+                    "fat_grams": 12.0,
+                    "fiber_grams": 0.0,
+                },
+                {
+                    "food_name": "Beyaz Peynir",
+                    "portion_grams": 70,
+                    "confidence_score": 0.9,
+                    "calories": 150,
+                    "protein_grams": 4.0,
+                    "carbs_grams": 20.8,
+                    "fat_grams": 4.0,
+                    "fiber_grams": 2.5,
+                },
+            ],
+        },
+        headers=h1,
+    )
+    assert c2.status_code == 201
+    m2 = c2.json()
+    assert m2["portion_grams"] == 180.0
+
+    # 4. GET /meals/today returns newest first + aggregated totals
+    today1 = client.get("/api/v1/nutrition/meals/today", headers=h1)
+    assert today1.status_code == 200
+    t1 = today1.json()
+    assert len(t1["meals"]) == 2
+    assert t1["meals"][0]["id"] == m2["id"]
+    assert t1["meals"][1]["id"] == m1["id"]
+    assert t1["meals"][1]["name"] == "Yoğurtlu Mantı"
+    assert t1["totals"]["calories"] == 758.0
+    assert t1["totals"]["proteinGrams"] == 34.3
+    assert t1["totals"]["carbsGrams"] == 79.5
+    assert t1["totals"]["fatGrams"] == 31.5
+    assert t1["totals"]["fiberGrams"] == 5.5
+
+    # 5. User 2 cannot see or delete User 1's meals
+    today2 = client.get("/api/v1/nutrition/meals/today", headers=h2).json()
+    assert today2["meals"] == []
+    assert today2["totals"]["calories"] == 0.0
+    assert client.delete(f"/api/v1/nutrition/meals/{m1['id']}", headers=h2).status_code == 404
+
+    # 6. User 1 deletes their own meal
+    del_res = client.delete(f"/api/v1/nutrition/meals/{m1['id']}", headers=h1)
+    assert del_res.status_code == 200
+    assert del_res.json() == {"deleted": True, "id": m1["id"]}
+
+    # Deleting again returns 404; today's totals reflect deletion
+    assert client.delete(f"/api/v1/nutrition/meals/{m1['id']}", headers=h1).status_code == 404
+    after = client.get("/api/v1/nutrition/meals/today", headers=h1).json()
+    assert len(after["meals"]) == 1
+    assert after["totals"]["calories"] == 320.0
+
+
+def test_food_search_turkish_catalog_and_cached_openfoodfacts(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from app.services import barcode_service
+
+    barcode_service._search_cache.clear()
+    off_calls: List[str] = []
+
+    async def fake_off_search(query: str, limit: int = 10):
+        off_calls.append(query)
+        return [
+            {
+                "id": "off-8690001",
+                "name": "Eti Burçak Yulaflı Bisküvi",
+                "category": "Paketli Ürün",
+                "default_grams": 40.0,
+                "calories_per_100g": 452.0,
+                "protein_per_100g": 7.4,
+                "carbs_per_100g": 65.0,
+                "fat_per_100g": 16.5,
+                "fiber_per_100g": 6.2,
+                "allergens": ["gluten"],
+                "source": "openfoodfacts",
+            }
+        ]
+
+    monkeypatch.setattr(barcode_service, "fetch_openfoodfacts_search", fake_off_search)
+
+    # 1. Local catalog satisfies limit -> no OpenFoodFacts call
+    r_local = client.get("/api/v1/nutrition/search", params={"q": "corba", "limit": 3})
+    assert r_local.status_code == 200
+    local_body = r_local.json()
+    assert len(local_body["items"]) == 3
+    assert all(it["source"] == "turkish_catalog" for it in local_body["items"])
+    assert len(off_calls) == 0
+
+    # 2. Turkish-normalized query with fewer local matches triggers OFF + 1-hour cache
+    r_manti = client.get("/api/v1/nutrition/search", params={"q": "manti", "limit": 5})
+    assert r_manti.status_code == 200
+    items1 = r_manti.json()["items"]
+    assert any("Mantı" in it["name"] and it["source"] == "turkish_catalog" for it in items1)
+    assert any(it["id"] == "off-8690001" and it["source"] == "openfoodfacts" for it in items1)
+    assert len(off_calls) == 1
+
+    # 3. Repeat query uses TTL cache -> still only 1 OFF call
+    r_manti_cached = client.get("/api/v1/nutrition/search", params={"q": "MANTİ", "limit": 5})
+    assert r_manti_cached.status_code == 200
+    assert len(r_manti_cached.json()["items"]) == len(items1)
+    assert len(off_calls) == 1
+
+
+def test_photo_analysis_plate_name_ingredients_and_demo_fallback(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    tiny_png = base64.b64encode(b"fake-image-bytes").decode("ascii")
+
+    async def fake_detect(payload: Dict[str, Any], request_id: str = "") -> Dict[str, Any]:
+        return {
+            "plate_name": "Yoğurtlu Mantı",
+            "detected_items": [
+                {
+                    "food_name": "Mantı",
+                    "estimated_grams": 250,
+                    "confidence": 0.93,
+                    "calories": 438,
+                    "protein": 16.3,
+                    "carbs": 57.5,
+                    "fat": 15.5,
+                    "fiber": 3.0,
+                    "allergens": ["gluten", "lactose"],
+                    "ingredients": [
+                        {"name": "Hamur & Kıyma", "grams": 155.0, "calories": 316.1},
+                        {"name": "Sarımsaklı Yoğurt", "grams": 70.0, "calories": 44.2},
+                        {"name": "Salçalı Tereyağı Sosu", "grams": 25.0, "calories": 77.7},
+                    ],
+                }
+            ],
+        }
+
+    monkeypatch.setattr(ai_client, "request_food_detection", fake_detect)
+    res = client.post("/api/v1/nutrition/analyze-photo", json={"image_base64": tiny_png})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["plateName"] == "Yoğurtlu Mantı"
+    assert len(body["detectedFoods"]) == 1
+    ing = body["detectedFoods"][0]["ingredients"]
+    assert len(ing) == 3
+    assert ing[0] == {"name": "Hamur & Kıyma", "grams": 155.0, "calories": 316.1}
+    assert sum(x["grams"] for x in ing) == 250.0
+
+    # Demo fallback when AI service is down also includes plateName & ingredients
+    async def fail_detect(payload: Dict[str, Any], request_id: str = "") -> Dict[str, Any]:
+        raise AIServiceError("offline")
+
+    monkeypatch.setattr(ai_client, "request_food_detection", fail_detect)
+    demo_res = client.post("/api/v1/nutrition/analyze-photo", json={"image_base64": tiny_png})
+    assert demo_res.status_code == 200
+    demo_body = demo_res.json()
+    assert demo_body["plateName"] == "Izgara Tavuk & Kinoa Tabağı"
+    assert len(demo_body["detectedFoods"][0]["ingredients"]) >= 2
+
+
+def test_chat_suggested_meal_extraction_message_and_stream(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    import json as json_lib
+
+    # 1. Non-streaming POST /chat/message extracts [SUGGESTED_MEAL] & strips it from content/history
+    async def fake_chat(payload: Dict[str, Any]) -> ChatCompletion:
+        return ChatCompletion(
+            text=(
+                "Akşam için yüksek proteinli dengeli bir seçenek:\n"
+                "Izgara somon ve mevsim salatası harika olur.\n"
+                '[SUGGESTED_MEAL]{"name":"Izgara Somon & Salata","portionGrams":280,'
+                '"mealType":"dinner","calories":460,"proteinGrams":38,"carbsGrams":14,"fatGrams":26}[/SUGGESTED_MEAL]'
+            ),
+            model="gemma-4-12b-it-mlx",
+        )
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fake_chat)
+
+    r_msg = client.post("/api/v1/chat/message", json={"message": "Akşam ne yemeliyim?"})
+    assert r_msg.status_code == 200
+    msg_body = r_msg.json()
+    assert "[SUGGESTED_MEAL]" not in msg_body["content"]
+    assert "Izgara somon" in msg_body["content"]
+    assert msg_body["suggestedMeal"] is not None
+    assert msg_body["suggestedMeal"]["name"] == "Izgara Somon & Salata"
+    assert msg_body["suggestedMeal"]["portionGrams"] == 280.0
+    assert msg_body["suggestedMeal"]["mealType"] == "dinner"
+    assert msg_body["suggestedMeal"]["calories"] == 460.0
+
+    # History stores clean text without raw tags
+    hist = client.get("/api/v1/chat/history", params={"session_id": msg_body["session_id"]}).json()
+    assert "[SUGGESTED_MEAL]" not in hist["messages"][-1]["content"]
+
+    # 2. Streaming POST /chat/stream suppresses split [SUGGESTED_MEAL] tag and emits it in done event
+    async def fake_stream(payload: Dict[str, Any]):
+        yield "Akşam için [1] harika seçenek!\n[SUG", "gemma-4-12b-it-mlx"
+        yield 'GESTED_MEAL]{"name":"Izgara Tavuk","portionGrams":200,', "gemma-4-12b-it-mlx"
+        yield '"mealType":"dinner","calories":380,"proteinGrams":35,"carbsGrams":15,"fatGrams":18}[/SUGGESTED_MEAL]', "gemma-4-12b-it-mlx"
+
+    monkeypatch.setattr(ai_client, "stream_chat_completion", fake_stream)
+
+    r_stream = client.post("/api/v1/chat/stream", json={"message": "Akşam yemek önerir misin?"})
+    assert r_stream.status_code == 200
+
+    events = []
+    for line in r_stream.text.splitlines():
+        if line.startswith("data:"):
+            events.append(json_lib.loads(line[5:].strip()))
+
+    deltas = "".join(ev["delta"] for ev in events if "delta" in ev)
+    assert deltas.strip() == "Akşam için [1] harika seçenek!"
+    assert "SUGGESTED_MEAL" not in deltas
+    assert '"mealType"' not in deltas
+
+    done_events = [ev for ev in events if ev.get("done") is True]
+    assert len(done_events) == 1
+    assert done_events[0]["suggestedMeal"] == {
+        "name": "Izgara Tavuk",
+        "portionGrams": 200.0,
+        "mealType": "dinner",
+        "calories": 380.0,
+        "proteinGrams": 35.0,
+        "carbsGrams": 15.0,
+        "fatGrams": 18.0,
+    }

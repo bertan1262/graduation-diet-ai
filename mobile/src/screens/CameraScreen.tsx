@@ -22,7 +22,8 @@ import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { CaptureButton } from '../components/camera/CaptureButton';
-import { ScanningOverlay } from '../components/camera/ScanningOverlay';
+import { ScanningOverlay, CAMERA_RETICLE_SIZE } from '../components/camera/ScanningOverlay';
+import { ScanningProgressOverlay } from '../components/camera/ScanningProgressOverlay';
 import { FoodAnalysisModal } from '../components/nutrition/FoodAnalysisModal';
 import { apiService } from '../services/api';
 import { fetchProductByBarcode } from '../services/openFoodFacts';
@@ -92,6 +93,8 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   const [isAnalysisModalVisible, setIsAnalysisModalVisible] = useState<boolean>(false);
   const [detectedFood, setDetectedFood] = useState<FoodItemDetection | undefined>(undefined);
   const [detectedFoods, setDetectedFoods] = useState<FoodItemDetection[] | undefined>(undefined);
+  const [detectedPlateName, setDetectedPlateName] = useState<string | null>(null);
+  const [isFinalizingAnalysis, setIsFinalizingAnalysis] = useState<boolean>(false);
   const [isBarcodeLoading, setIsBarcodeLoading] = useState<boolean>(false);
   const [scannedBarcodeText, setScannedBarcodeText] = useState<string | null>(null);
 
@@ -138,6 +141,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
 
       setDetectedFood(result.detection);
       setDetectedFoods([result.detection]);
+      setDetectedPlateName(null);
       setCapturedImage({
         uri:
           result.imageUrl ||
@@ -179,7 +183,6 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
       setIsCapturing(true);
 
       let imageUri: string | null = null;
-      let imageBase64: string | null | undefined = null;
       let width: number | undefined;
       let height: number | undefined;
 
@@ -214,36 +217,32 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
         }
       }
 
-      // Compress and optimize image to 1024px, 0.7 JPEG
-      const optimized = await optimizeImageForAnalysis(imageUri);
-      imageUri = optimized.uri;
-      imageBase64 = optimized.base64;
-      if (optimized.width) width = optimized.width;
-      if (optimized.height) height = optimized.height;
-
+      // Freeze the captured frame immediately at shutter resolution so there is zero
+      // post-capture slide/lag, while compressing to 1024px JPEG asynchronously for the API.
       setCapturedImage({
         uri: imageUri,
-        base64: imageBase64,
         width,
         height,
       });
-      // Directly activate futuristic laser scan on captured frame (Zero intermediate friction)
       setIsScanning(true);
 
-      // Concurrently query AI vision recognition service (live or mock) using Base64 data
-      const payloadToAnalyze = imageBase64 || imageUri;
-      recognitionPromiseRef.current = apiService
-        .analyzeFoodImage(payloadToAnalyze)
-        .then((res) => {
+      const rawUri = imageUri;
+      recognitionPromiseRef.current = (async () => {
+        try {
+          const optimized = await optimizeImageForAnalysis(rawUri);
+          const payloadToAnalyze = optimized.base64 || optimized.uri;
+          const res = await apiService.analyzeFoodImage(payloadToAnalyze);
           if (res?.detectedFoods && res.detectedFoods.length > 0) {
             setDetectedFood(res.detectedFoods[0]);
             setDetectedFoods(res.detectedFoods);
+            setDetectedPlateName(res.plateName ?? null);
           }
           return res;
-        })
-        .catch((err) => {
+        } catch (err) {
           console.warn('Food recognition error:', err);
-        });
+          return undefined;
+        }
+      })();
     } catch (error) {
       console.error('Fotoğraf çekilirken hata oluştu:', error);
       Alert.alert(
@@ -302,6 +301,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
             if (res?.detectedFoods && res.detectedFoods.length > 0) {
               setDetectedFood(res.detectedFoods[0]);
               setDetectedFoods(res.detectedFoods);
+              setDetectedPlateName(res.plateName ?? null);
             }
             return res;
           })
@@ -358,6 +358,8 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
     setCapturedImage(null);
     setDetectedFood(undefined);
     setDetectedFoods(undefined);
+    setDetectedPlateName(null);
+    setIsFinalizingAnalysis(false);
     if (cameraRef.current) {
       try {
         cameraRef.current.resumePreview?.()?.catch?.(() => {});
@@ -371,11 +373,14 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   const handleScanComplete = async () => {
     let analysis: RecognitionResponse | void | undefined;
     if (recognitionPromiseRef.current) {
+      setIsFinalizingAnalysis(true);
       try {
         analysis = await recognitionPromiseRef.current;
       } catch (err) {
         console.warn('Food recognition error:', err);
         analysis = undefined;
+      } finally {
+        setIsFinalizingAnalysis(false);
       }
       recognitionPromiseRef.current = null;
     }
@@ -394,7 +399,12 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
       setCapturedImage(null);
       setDetectedFood(undefined);
       setDetectedFoods(undefined);
+      setDetectedPlateName(null);
       return;
+    }
+
+    if (analysis && 'plateName' in analysis) {
+      setDetectedPlateName(analysis.plateName ?? null);
     }
 
     setIsAnalysisModalVisible(true);
@@ -406,6 +416,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
     setCapturedImage(null);
     setDetectedFood(undefined);
     setDetectedFoods(undefined);
+    setDetectedPlateName(null);
     if (cameraRef.current) {
       try {
         cameraRef.current.resumePreview?.()?.catch?.(() => {});
@@ -422,6 +433,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
     setCapturedImage(null);
     setDetectedFood(undefined);
     setDetectedFoods(undefined);
+    setDetectedPlateName(null);
     if (cameraRef.current) {
       try {
         cameraRef.current.resumePreview?.()?.catch?.(() => {});
@@ -565,7 +577,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   if (capturedImage) {
     return (
       <View style={styles.cameraContainer}>
-        {isScanning ? (
+        {isScanning && !isFinalizingAnalysis ? (
           <ScanningOverlay
             imageUri={capturedImage.uri}
             onScanComplete={handleScanComplete}
@@ -580,10 +592,13 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
           />
         )}
 
+        <ScanningProgressOverlay visible={isFinalizingAnalysis} activeStep={2} />
+
         {/* Day 11: Bottom Sheet Food Analysis Drawer */}
         <FoodAnalysisModal
           visible={isAnalysisModalVisible}
           imageUri={capturedImage.uri}
+          plateName={detectedPlateName}
           detectedFood={detectedFood}
           detectedFoods={detectedFoods}
           onClose={handleCloseModal}
@@ -612,96 +627,96 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
         <View style={[StyleSheet.absoluteFill, { backgroundColor: '#000000' }]} />
       )}
 
-      {/* 2. Independent HUD Controls Overlay (Rendered on top with zIndex) */}
-      <View style={styles.overlayContainer} pointerEvents="box-none">
-        {/* Top Bar: Flash Mode Toggle & Dynamic Instruction Pill */}
-        <View style={styles.topBar}>
-          <TouchableOpacity
-            style={[styles.topActionButton, flash !== 'off' && styles.topActionActive]}
-            onPress={handleCycleFlash}
-            activeOpacity={0.7}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Text style={styles.topActionIcon}>{flashInfo.icon}</Text>
-            <Text style={styles.topActionText}>{flashInfo.text}</Text>
-          </TouchableOpacity>
-
-          <View style={styles.instructionPill}>
-            <Text style={styles.instructionDot}>●</Text>
-            <Text style={styles.instructionText}>
-              {cameraMode === 'barcode'
-                ? 'Barkodu vizöre hizalayın'
-                : 'Tabağı vizöre hizalayın'}
-            </Text>
-          </View>
-
-          <View style={styles.topActionPlaceholder} />
-        </View>
-
-        {/* Mode Switcher Pill: AI Food Vision vs Open Food Facts Barcode */}
-        <View style={styles.modeSwitcherContainer}>
-          <TouchableOpacity
-            style={[styles.modeTab, cameraMode === 'photo' && styles.modeTabActive]}
-            onPress={() => setCameraMode('photo')}
-            activeOpacity={0.8}
-          >
-            <Text
-              style={[
-                styles.modeTabText,
-                cameraMode === 'photo' && styles.modeTabTextActive,
-              ]}
-            >
-              📸 Yemek Tanıma
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.modeTab, cameraMode === 'barcode' && styles.modeTabActive]}
-            onPress={() => setCameraMode('barcode')}
-            activeOpacity={0.8}
-          >
-            <Text
-              style={[
-                styles.modeTabText,
-                cameraMode === 'barcode' && styles.modeTabTextActive,
-              ]}
-            >
-              🏷️ Paket / Barkod
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Center Reticle: Food scanning plate reticle OR Barcode targeting frame */}
+      {/* 2. Mathematically Centered Aiming Reticle Layer (Locked to 50%/50%) */}
+      <View style={styles.reticleOverlayLayer} pointerEvents="none">
         {cameraMode === 'photo' ? (
-          <View style={styles.centerReticleContainer} pointerEvents="none">
-            <View style={styles.reticleFrame}>
-              <View style={[styles.corner, styles.topLeft]} />
-              <View style={[styles.corner, styles.topRight]} />
-              <View style={[styles.corner, styles.bottomLeft]} />
-              <View style={[styles.corner, styles.bottomRight]} />
-              <Text style={styles.reticleHintText}>AI Vizör Aktif</Text>
-            </View>
+          <View style={styles.reticleFrame}>
+            <View style={[styles.corner, styles.topLeft]} />
+            <View style={[styles.corner, styles.topRight]} />
+            <View style={[styles.corner, styles.bottomLeft]} />
+            <View style={[styles.corner, styles.bottomRight]} />
+            <Text style={styles.reticleHintText}>AI Vizör Aktif</Text>
           </View>
         ) : (
-          <View style={styles.centerReticleContainer} pointerEvents="none">
-            <View style={styles.barcodeReticleFrame}>
-              <View style={[styles.corner, styles.topLeft, styles.barcodeCorner]} />
-              <View style={[styles.corner, styles.topRight, styles.barcodeCorner]} />
-              <View style={[styles.corner, styles.bottomLeft, styles.barcodeCorner]} />
-              <View style={[styles.corner, styles.bottomRight, styles.barcodeCorner]} />
+          <View style={styles.barcodeReticleFrame}>
+            <View style={[styles.corner, styles.topLeft, styles.barcodeCorner]} />
+            <View style={[styles.corner, styles.topRight, styles.barcodeCorner]} />
+            <View style={[styles.corner, styles.bottomLeft, styles.barcodeCorner]} />
+            <View style={[styles.corner, styles.bottomRight, styles.barcodeCorner]} />
 
-              {/* Barcode Laser Reticle Line */}
-              <View style={styles.barcodeLaserLine} />
+            {/* Barcode Laser Reticle Line */}
+            <View style={styles.barcodeLaserLine} />
 
-              <Text style={styles.barcodeHintText}>
-                {isBarcodeLoading
-                  ? 'Veritabanı Aranıyor...'
-                  : 'Barkodu Çizgiye Hizalayın'}
-              </Text>
-              <Text style={styles.barcodeSubHintText}>EAN-13 • UPC • Open Food Facts</Text>
-            </View>
+            <Text style={styles.barcodeHintText}>
+              {isBarcodeLoading
+                ? 'Veritabanı Aranıyor...'
+                : 'Barkodu Çizgiye Hizalayın'}
+            </Text>
+            <Text style={styles.barcodeSubHintText}>EAN-13 • UPC • Open Food Facts</Text>
           </View>
         )}
+      </View>
+
+      {/* 3. Independent Top & Bottom HUD Controls Overlay (Rendered on top with zIndex) */}
+      <View style={styles.overlayContainer} pointerEvents="box-none">
+        {/* Top HUD Group: Flash Mode Toggle, Instruction Pill & Mode Switcher */}
+        <View style={styles.topHudGroup} pointerEvents="box-none">
+          <View style={styles.topBar}>
+            <TouchableOpacity
+              style={[styles.topActionButton, flash !== 'off' && styles.topActionActive]}
+              onPress={handleCycleFlash}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.topActionIcon}>{flashInfo.icon}</Text>
+              <Text style={styles.topActionText}>{flashInfo.text}</Text>
+            </TouchableOpacity>
+
+            <View style={styles.instructionPill}>
+              <Text style={styles.instructionDot}>●</Text>
+              <Text style={styles.instructionText}>
+                {cameraMode === 'barcode'
+                  ? 'Barkodu vizöre hizalayın'
+                  : 'Tabağı vizöre hizalayın'}
+              </Text>
+            </View>
+
+            <View style={styles.topActionPlaceholder} />
+          </View>
+
+          {/* Mode Switcher Pill: AI Food Vision vs Open Food Facts Barcode */}
+          <View style={styles.modeSwitcherContainer}>
+            <TouchableOpacity
+              style={[styles.modeTab, cameraMode === 'photo' && styles.modeTabActive]}
+              onPress={() => setCameraMode('photo')}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[
+                  styles.modeTabText,
+                  cameraMode === 'photo' && styles.modeTabTextActive,
+                ]}
+              >
+                📸 Yemek Tanıma
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.modeTab, cameraMode === 'barcode' && styles.modeTabActive]}
+              onPress={() => setCameraMode('barcode')}
+              activeOpacity={0.8}
+            >
+              <Text
+                style={[
+                  styles.modeTabText,
+                  cameraMode === 'barcode' && styles.modeTabTextActive,
+                ]}
+              >
+                🏷️ Paket / Barkod
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
 
         {/* Floating Barcode Loading Indicator */}
         {isBarcodeLoading && (
@@ -898,6 +913,17 @@ const styles = StyleSheet.create({
   cameraContainer: {
     flex: 1,
     backgroundColor: '#000000',
+    overflow: 'hidden',
+  },
+  reticleOverlayLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
   },
   overlayContainer: {
     position: 'absolute',
@@ -908,14 +934,18 @@ const styles = StyleSheet.create({
     zIndex: 10,
     elevation: 10,
     justifyContent: 'space-between',
-    paddingVertical: Spacing.xxl,
+    paddingTop: Spacing.md,
+    paddingBottom: Spacing.lg,
     paddingHorizontal: Spacing.lg,
+  },
+  topHudGroup: {
+    gap: Spacing.sm,
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: Spacing.md,
+    marginTop: 0,
   },
   topActionButton: {
     flexDirection: 'row',
@@ -964,13 +994,9 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '600',
   },
-  centerReticleContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   reticleFrame: {
-    width: 270,
-    height: 270,
+    width: CAMERA_RETICLE_SIZE,
+    height: CAMERA_RETICLE_SIZE,
     borderRadius: BorderRadius.xxl,
     borderWidth: 1.5,
     borderColor: 'rgba(255, 255, 255, 0.25)',
@@ -1022,7 +1048,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingBottom: Spacing.lg,
+    paddingBottom: Spacing.xs,
   },
   captureButtonWrapper: {
     alignItems: 'center',
@@ -1056,7 +1082,7 @@ const styles = StyleSheet.create({
     padding: 3,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.2)',
-    marginVertical: Spacing.sm,
+    marginVertical: 0,
   },
   modeTab: {
     paddingHorizontal: Spacing.md,
@@ -1113,7 +1139,7 @@ const styles = StyleSheet.create({
   },
   barcodeLoadingBadge: {
     position: 'absolute',
-    top: 130,
+    top: 108,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',

@@ -7,7 +7,6 @@ import {
   Image,
   TouchableOpacity,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 
@@ -25,7 +24,7 @@ const STAGES = [
   { text: 'Yapay zekâ analizi tamamlandı! 🎉', percent: 100 },
 ];
 
-const RETICLE_SIZE = 280;
+export const CAMERA_RETICLE_SIZE = 260;
 
 export const ScanningOverlay: React.FC<ScanningOverlayProps> = ({
   imageUri,
@@ -33,7 +32,6 @@ export const ScanningOverlay: React.FC<ScanningOverlayProps> = ({
   onCancel,
   onRunInBackground,
 }) => {
-  const insets = useSafeAreaInsets();
   const [stageIndex, setStageIndex] = useState(0);
   const onScanCompleteRef = useRef(onScanComplete);
 
@@ -102,7 +100,7 @@ export const ScanningOverlay: React.FC<ScanningOverlayProps> = ({
 
   const translateY = scanAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0, RETICLE_SIZE - 6],
+    outputRange: [0, CAMERA_RETICLE_SIZE - 6],
   });
 
   const currentStage = STAGES[stageIndex];
@@ -115,16 +113,41 @@ export const ScanningOverlay: React.FC<ScanningOverlayProps> = ({
       {/* 2. Semi-transparent Darkened Sci-Fi Tint */}
       <View style={styles.darkTint} />
 
-      {/* 3. Overlay Content */}
-      <View
-        style={[
-          styles.container,
-          {
-            paddingTop: Math.max(insets.top, Spacing.lg),
-            paddingBottom: Math.max(insets.bottom, Spacing.lg),
-          },
-        ]}
-      >
+      {/* 3. Center Laser Reticle (mathematically locked to 50%/50%, matching live CameraScreen) */}
+      <View style={styles.reticleOverlayLayer} pointerEvents="none">
+        <View style={styles.reticleFrame}>
+          {/* Corner Tech Brackets */}
+          <View style={[styles.corner, styles.topLeft]} />
+          <View style={[styles.corner, styles.topRight]} />
+          <View style={[styles.corner, styles.bottomLeft]} />
+          <View style={[styles.corner, styles.bottomRight]} />
+
+          {/* Glowing Laser Beam Traversal */}
+          <Animated.View
+            style={[
+              styles.laserBeamContainer,
+              {
+                transform: [{ translateY }],
+              },
+            ]}
+          >
+            {/* Laser Trail Glow */}
+            <View style={styles.laserTrailGlow} />
+            {/* Laser Core Line */}
+            <View style={styles.laserBeamLine} />
+          </Animated.View>
+
+          {/* Reticle Tech Tag */}
+          <View style={styles.reticleCenterTag}>
+            <Text style={styles.reticleCenterText}>
+              TARANIYOR %{currentStage.percent}
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {/* 4. Top Header & Bottom Status HUD Overlay */}
+      <View style={styles.container} pointerEvents="box-none">
         {/* Top Header Bar */}
         <View style={styles.headerBar}>
           <View style={styles.aiBadge}>
@@ -135,39 +158,6 @@ export const ScanningOverlay: React.FC<ScanningOverlayProps> = ({
           <TouchableOpacity style={styles.cancelButton} onPress={onCancel} activeOpacity={0.75}>
             <Text style={styles.cancelButtonText}>İptal</Text>
           </TouchableOpacity>
-        </View>
-
-        {/* Center Laser Scanning Area */}
-        <View style={styles.reticleContainer}>
-          <View style={styles.reticleFrame}>
-            {/* Corner Tech Brackets */}
-            <View style={[styles.corner, styles.topLeft]} />
-            <View style={[styles.corner, styles.topRight]} />
-            <View style={[styles.corner, styles.bottomLeft]} />
-            <View style={[styles.corner, styles.bottomRight]} />
-
-            {/* Glowing Laser Beam Traversal */}
-            <Animated.View
-              style={[
-                styles.laserBeamContainer,
-                {
-                  transform: [{ translateY }],
-                },
-              ]}
-            >
-              {/* Laser Trail Glow */}
-              <View style={styles.laserTrailGlow} />
-              {/* Laser Core Line */}
-              <View style={styles.laserBeamLine} />
-            </Animated.View>
-
-            {/* Reticle Tech Tag */}
-            <View style={styles.reticleCenterTag}>
-              <Text style={styles.reticleCenterText}>
-                TARANIYOR %{currentStage.percent}
-              </Text>
-            </View>
-          </View>
         </View>
 
         {/* Bottom AI Status Pill and Progress Indicator */}
@@ -225,16 +215,21 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.65)',
   },
   container: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     justifyContent: 'space-between',
-    paddingVertical: Spacing.xxl,
+    paddingTop: Spacing.md,
+    paddingBottom: Spacing.md,
     paddingHorizontal: Spacing.lg,
   },
   headerBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: Spacing.md,
+    marginTop: 0,
   },
   aiBadge: {
     flexDirection: 'row',
@@ -272,13 +267,18 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '600',
   },
-  reticleContainer: {
+  reticleOverlayLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
   reticleFrame: {
-    width: RETICLE_SIZE,
-    height: RETICLE_SIZE,
+    width: CAMERA_RETICLE_SIZE,
+    height: CAMERA_RETICLE_SIZE,
     borderRadius: BorderRadius.xxl,
     borderWidth: 1.5,
     borderColor: 'rgba(16, 185, 129, 0.35)',
@@ -363,12 +363,12 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
   },
   bottomStatusContainer: {
-    marginBottom: Spacing.lg,
+    marginBottom: 0,
   },
   statusCard: {
     backgroundColor: 'rgba(15, 23, 42, 0.9)',
     borderRadius: BorderRadius.xl,
-    padding: Spacing.lg,
+    padding: Spacing.md,
     borderWidth: 1,
     borderColor: 'rgba(16, 185, 129, 0.4)',
     ...Shadows.card,

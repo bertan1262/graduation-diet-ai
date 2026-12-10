@@ -1,33 +1,103 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
-import { ChatMessage } from '../../types';
+import { ChatMessage, SuggestedMealAction, MealType } from '../../types';
 import { useDietStore } from '../../store/useDietStore';
+import { AppIcon } from '../common/AppIcon';
 
 interface ChatBubbleProps {
   message: ChatMessage;
+  onAddSuggestedMeal?: (meal: SuggestedMealAction) => void;
 }
 
+const MEAL_TYPE_LABELS: Record<MealType, string> = {
+  breakfast: 'Kahvaltı',
+  lunch: 'Öğle',
+  dinner: 'Akşam',
+  snack: 'Ara Öğün',
+};
+
+const renderInlineBold = (
+  text: string,
+  boldStyle: object,
+  keyPrefix: string
+) => {
+  const parts = text.split(/(\*\*.*?\*\*)/g);
+  return parts.map((part, partIdx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <Text key={`${keyPrefix}-${partIdx}`} style={boldStyle}>
+          {part.slice(2, -2)}
+        </Text>
+      );
+    }
+    return part;
+  });
+};
+
 /**
- * Lightweight inline markdown renderer for bold (**text**) and bullet lists (• item)
+ * Lightweight inline markdown renderer supporting:
+ * - **bold** inline spans
+ * - ### Headings (# / ## / ###)
+ * - Bullet lists (• item, - item, * item)
+ * - Numbered lists (1. item)
  * Avoids heavy 3rd-party dependencies while preserving React 19 fast rendering.
  */
 const renderFormattedText = (
   content: string,
   baseStyle: object,
   boldStyle: object,
+  headingStyle: object,
   keyPrefix: string
 ) => {
   const lines = content.split('\n');
 
   return lines.map((line, lineIdx) => {
-    // Check if line is a bullet item
-    const isBullet = line.trim().startsWith('•') || line.trim().startsWith('-');
-    const lineText = isBullet ? line.trim().replace(/^[•\-]\s*/, '') : line;
+    const trimmed = line.trim();
 
-    // Split by **bold** delimiters
-    const parts = lineText.split(/(\*\*.*?\*\*)/g);
+    if (!trimmed) {
+      return <View key={`${keyPrefix}-empty-${lineIdx}`} style={styles.emptyLineSpacer} />;
+    }
+
+    // Heading line (### / ## / #)
+    const headingMatch = trimmed.match(/^#{1,3}\s+(.*)$/);
+    if (headingMatch) {
+      return (
+        <View
+          key={`${keyPrefix}-heading-${lineIdx}`}
+          style={[styles.headingLineRow, lineIdx > 0 && styles.headingSpacing]}
+        >
+          <Text style={headingStyle}>
+            {renderInlineBold(headingMatch[1], boldStyle, `${keyPrefix}-h-${lineIdx}`)}
+          </Text>
+        </View>
+      );
+    }
+
+    // Numbered list item (e.g. "1. Izgara somon")
+    const numberedMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
+    if (numberedMatch) {
+      return (
+        <View
+          key={`${keyPrefix}-num-${lineIdx}`}
+          style={[styles.textLineRow, styles.bulletLineRow]}
+        >
+          <Text style={[baseStyle, styles.listMarker]}>{numberedMatch[1]}.</Text>
+          <Text style={[baseStyle, styles.bulletContent]}>
+            {renderInlineBold(numberedMatch[2], boldStyle, `${keyPrefix}-n-${lineIdx}`)}
+          </Text>
+        </View>
+      );
+    }
+
+    // Bullet item (•, -, or "* " without matching "**bold**")
+    const isBullet =
+      trimmed.startsWith('•') ||
+      /^-\s+/.test(trimmed) ||
+      /^\*\s+/.test(trimmed);
+    const lineText = isBullet ? trimmed.replace(/^(?:•|-|\*)\s*/, '') : line;
 
     return (
       <View
@@ -38,34 +108,20 @@ const renderFormattedText = (
           lineIdx > 0 && !isBullet && styles.paragraphSpacing,
         ]}
       >
-        {isBullet && (
-          <Text style={[baseStyle, styles.bulletDot]}>•</Text>
-        )}
+        {isBullet && <Text style={[baseStyle, styles.bulletDot]}>•</Text>}
         <Text style={[baseStyle, isBullet && styles.bulletContent]}>
-          {parts.map((part, partIdx) => {
-            if (part.startsWith('**') && part.endsWith('**')) {
-              const boldContent = part.slice(2, -2);
-              return (
-                <Text
-                  key={`${keyPrefix}-${lineIdx}-${partIdx}`}
-                  style={boldStyle}
-                >
-                  {boldContent}
-                </Text>
-              );
-            }
-            return part;
-          })}
+          {renderInlineBold(lineText, boldStyle, `${keyPrefix}-${lineIdx}`)}
         </Text>
       </View>
     );
   });
 };
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
+export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onAddSuggestedMeal }) => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const theme = getThemeColors(isDarkMode);
   const isUser = message.sender === 'user';
+  const [isMealAdded, setIsMealAdded] = useState(false);
 
   const baseTextStyle = isUser
     ? styles.messageTextUser
@@ -74,6 +130,17 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
   const boldTextStyle = isUser
     ? styles.messageTextUserBold
     : [styles.messageTextAssistantBold, { color: isDarkMode ? '#6EE7B7' : Colors.primaryDark }];
+
+  const headingTextStyle = isUser
+    ? styles.headingTextUser
+    : [styles.headingTextAssistant, { color: theme.textPrimary }];
+
+  const handleAddMealPress = () => {
+    if (!message.suggestedMeal || isMealAdded) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    onAddSuggestedMeal?.(message.suggestedMeal);
+    setIsMealAdded(true);
+  };
 
   return (
     <View
@@ -94,7 +161,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
               },
             ]}
           >
-            <Text style={styles.avatarEmoji}>🤖</Text>
+            <AppIcon name="sparkles" size={13} color={theme.primary} strokeWidth={2.2} />
           </View>
           <Text style={[styles.assistantName, { color: theme.textSecondary }]}>
             DietAI Diyetisyeni
@@ -123,6 +190,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
             message.content,
             baseTextStyle,
             boldTextStyle,
+            headingTextStyle,
             message.id
           )}
         </View>
@@ -138,6 +206,104 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
         </Text>
       </View>
 
+      {/* Optional Interactive Suggested Meal Action Card */}
+      {!isUser && message.suggestedMeal && (
+        <View
+          style={[
+            styles.suggestedMealCard,
+            {
+              backgroundColor: theme.surface,
+              borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.4)' : Colors.primaryLight,
+            },
+          ]}
+        >
+          <View style={styles.suggestedMealTopRow}>
+            <View style={styles.suggestedMealTitleCol}>
+              <View style={styles.suggestedMealMetaRow}>
+                <View
+                  style={[
+                    styles.suggestedMealTypePill,
+                    { backgroundColor: theme.primaryMuted },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.suggestedMealTypeText,
+                      { color: isDarkMode ? theme.primary : Colors.primaryDark },
+                    ]}
+                  >
+                    {MEAL_TYPE_LABELS[message.suggestedMeal.mealType] || 'Öneri'}
+                  </Text>
+                </View>
+                <Text style={[styles.suggestedMealGrams, { color: theme.textMuted }]}>
+                  {Math.round(message.suggestedMeal.portionGrams)} g
+                </Text>
+              </View>
+              <Text
+                style={[styles.suggestedMealName, { color: theme.textPrimary }]}
+                numberOfLines={2}
+              >
+                {message.suggestedMeal.name}
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.suggestedMealKcalBadge,
+                {
+                  backgroundColor: isDarkMode
+                    ? 'rgba(245, 158, 11, 0.18)'
+                    : Colors.caloriesLight,
+                },
+              ]}
+            >
+              <Text style={[styles.suggestedMealKcalValue, { color: theme.calories }]}>
+                {Math.round(message.suggestedMeal.calories)}
+              </Text>
+              <Text style={[styles.suggestedMealKcalUnit, { color: theme.calories }]}>
+                kcal
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.suggestedMealMacroRow}>
+            <Text style={[styles.suggestedMealMacroPill, { color: theme.protein }]}>
+              P: {message.suggestedMeal.proteinGrams}g
+            </Text>
+            <Text style={[styles.suggestedMealMacroDot, { color: theme.textMuted }]}>•</Text>
+            <Text style={[styles.suggestedMealMacroPill, { color: theme.calories }]}>
+              K: {message.suggestedMeal.carbsGrams}g
+            </Text>
+            <Text style={[styles.suggestedMealMacroDot, { color: theme.textMuted }]}>•</Text>
+            <Text style={[styles.suggestedMealMacroPill, { color: theme.fat }]}>
+              Y: {message.suggestedMeal.fatGrams}g
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.suggestedMealButton,
+              {
+                backgroundColor: isMealAdded ? Colors.primaryDark : Colors.primary,
+              },
+            ]}
+            onPress={handleAddMealPress}
+            disabled={isMealAdded}
+            activeOpacity={0.85}
+          >
+            <AppIcon
+              name={isMealAdded ? 'check' : 'plus'}
+              size={14}
+              color="#FFFFFF"
+              strokeWidth={2.5}
+            />
+            <Text style={styles.suggestedMealButtonText}>
+              {isMealAdded ? 'Günlüğe Eklendi' : 'Günlüğe Ekle'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* Optional Medical Safety Warning Card */}
       {message.isMedicalWarning && (
         <View
@@ -149,7 +315,14 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message }) => {
             },
           ]}
         >
-          <Text style={styles.medicalWarningIcon}>⚠️</Text>
+          <View style={styles.medicalWarningIconWrap}>
+            <AppIcon
+              name="alert"
+              size={14}
+              color={isDarkMode ? '#FCA5A5' : '#DC2626'}
+              strokeWidth={2.2}
+            />
+          </View>
           <Text
             style={[
               styles.medicalWarningText,
@@ -229,6 +402,32 @@ const styles = StyleSheet.create({
   contentWrapper: {
     flexDirection: 'column',
   },
+  emptyLineSpacer: {
+    height: 6,
+  },
+  headingLineRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  headingSpacing: {
+    marginTop: 8,
+    marginBottom: 2,
+  },
+  headingTextUser: {
+    ...Typography.bodyBold,
+    fontSize: 15,
+    color: '#FFFFFF',
+  },
+  headingTextAssistant: {
+    ...Typography.bodyBold,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  listMarker: {
+    marginRight: 6,
+    fontWeight: '700',
+    minWidth: 18,
+  },
   textLineRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -281,6 +480,96 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
     textAlign: 'left',
   },
+  suggestedMealCard: {
+    marginTop: Spacing.xs + 2,
+    marginLeft: Spacing.xs,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+    width: '100%',
+    ...Shadows.soft,
+  },
+  suggestedMealTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: Spacing.sm,
+  },
+  suggestedMealTitleCol: {
+    flex: 1,
+  },
+  suggestedMealMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs + 2,
+    marginBottom: 4,
+  },
+  suggestedMealTypePill: {
+    paddingHorizontal: Spacing.xs + 2,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+  },
+  suggestedMealTypeText: {
+    ...Typography.tiny,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  suggestedMealGrams: {
+    ...Typography.tiny,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  suggestedMealName: {
+    ...Typography.bodyBold,
+    fontSize: 14,
+  },
+  suggestedMealKcalBadge: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.md,
+    alignItems: 'center',
+    minWidth: 54,
+  },
+  suggestedMealKcalValue: {
+    ...Typography.bodyBold,
+    fontSize: 14,
+    lineHeight: 16,
+  },
+  suggestedMealKcalUnit: {
+    ...Typography.tiny,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  suggestedMealMacroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs + 2,
+    marginTop: Spacing.xs + 2,
+    marginBottom: Spacing.sm,
+  },
+  suggestedMealMacroPill: {
+    ...Typography.tiny,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  suggestedMealMacroDot: {
+    ...Typography.tiny,
+    fontSize: 10,
+  },
+  suggestedMealButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    borderRadius: BorderRadius.md,
+  },
+  suggestedMealButtonText: {
+    ...Typography.captionBold,
+    color: '#FFFFFF',
+    fontSize: 13,
+  },
   medicalWarningCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -291,9 +580,8 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginLeft: Spacing.xs,
   },
-  medicalWarningIcon: {
-    fontSize: 12,
-    marginRight: 4,
+  medicalWarningIconWrap: {
+    marginRight: 6,
   },
   medicalWarningText: {
     ...Typography.tiny,

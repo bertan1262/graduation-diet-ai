@@ -1,6 +1,6 @@
 ---
 title: "Klinik Hesaplama Motoru, Mobil Uyumlu Web Test Konsolu ve Xcode USB iOS Rehberi"
-date: 2026-12-09
+date: 2026-12-10
 tags:
   - bitirme-projesi
   - diet-ai
@@ -8,6 +8,7 @@ tags:
   - web-app
   - ios-xcode
   - ollama
+  - cloudflared
 author: "Ali Eren Özer"
 status: "aktif"
 ---
@@ -103,3 +104,75 @@ cd backend && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
    - Üst cihaz listesinden USB ile bağlı iPhone'unuzu seçip **▶ Run** basın.
    - İlk kurulumda iPhone'da **Ayarlar → Genel → VPN ve Aygıt Yönetimi** altından geliştirici sertifikanıza güvenin.
 6. iPhone ve Mac aynı Wi-Fi ağındayken uygulama Expo Go olmadan doğrudan laptop üzerindeki FastAPI (`:8000`), PostgreSQL (`:5432`), MongoDB (`:27017`) ve Ollama LLM (`:11434`) servislerine bağlanır.
+
+---
+
+## 4. PostgreSQL Öğün Kaydı, Önbellekli Besin Arama & Barkod/QR Uçları
+
+Tüm günlük öğün takibi, besin arama ve barkod/QR çözümleri FastAPI + PostgreSQL (`MealLog` & `MealFoodItem`) üzerinde kalıcı ve önbellekli olarak çalışır:
+
+| Uç Nokta | Yetki | Açıklama |
+|---|---|---|
+| `POST /api/v1/nutrition/meals` | Bearer JWT | `MealLog` + `MealFoodItem` satırlarını PostgreSQL'e kaydeder (`201 Created`). |
+| `GET /api/v1/nutrition/meals/today` | Bearer JWT | Oturum açan kullanıcının bugünkü (UTC) öğünlerini en yeniden eskiye ve günlük makro toplamlarıyla (`totals`) döndürür. |
+| `DELETE /api/v1/nutrition/meals/{meal_id}` | Bearer JWT | Yalnızca kullanıcıya ait öğün kaydını siler (`{"deleted": true, "id": ...}`); başkasına ait veya bulunmayan kayıtta `404` döner. |
+| `GET /api/v1/nutrition/search?q=...&limit=10` | Açık | Önce ~50 yaygın Türk besininden oluşan Türkçe-normalleştirilmiş yerel katalogda arar; sonuç `< limit` ise Open Food Facts arama API'sini `5s` zaman aşımı ve **1 saat bellek içi TTL önbellek** ile sorgular. |
+| `GET /api/v1/nutrition/barcode/{code}` | Açık | EAN-13 / EAN-8 / UPC barkodlarını Türk kataloğu + önbellekli Open Food Facts v2 üzerinden çözer. |
+| `POST /api/v1/nutrition/scan-code` | Açık | Sayısal barkod, GS1 Digital Link QR URL'leri (`/01/<GTIN>`) ve yapılandırılmış JSON QR besin yüklerini destekler. |
+| `POST /api/v1/chat/message` & `/stream` | Opsiyonel JWT | LLM somut bir öğün önerdiğinde `[SUGGESTED_MEAL]{...}[/SUGGESTED_MEAL]` etiketini görünür metinden/akıştan ayıklayıp `suggestedMeal` alanında (SSE'de `done` olayında) döndürür. |
+
+---
+
+## 5. AI Görüntü Analizi: Tabak Adı (`plateName`) + Tahmini İçindekiler (`ingredients`)
+
+`ai-service/cv_engine/detector.py` ve `POST /api/v1/nutrition/analyze-photo` yanıtı artık tabak adını ana yemeklerden ve bileşen gramajlarından ayırır:
+
+- **`plateName`**: Tüm tabağı veya paketli ürünü özetleyen 2–4 kelimelik Türkçe başlık (ör. `"Yoğurtlu Mantı"`, `"Türk Kahvaltı Tabağı"`, `"Hazır Noodle (75g)"`). Vision modeli boş bırakırsa öğelerden otomatik sentezlenir.
+- **`detectedFoods[].ingredients`**: Her ana yemek için `[{ "name", "grams", "calories" }]` tahmini bileşen dökümü.
+- **`DEFAULT_DISH_INGREDIENTS` Yedeği**: Vision LLM bileşenleri boş bırakırsa 16+ yaygın yemek (`manti`, `menemen`, `iskender`, `doner`, `kofte`, `hazir noodle`, `noodle`, `lahmacun`, `pide`, `tost`, `hamburger`, `pizza`, `kahvalti`, `salata`, `corba`, `kuru fasulye`) için toplamı `estimated_grams` değerine eşit gramaj ve orantılı kalori dağılımı sentezlenir.
+
+```json
+{
+  "plateName": "Yoğurtlu Mantı",
+  "detectedFoods": [
+    {
+      "id": "f-1",
+      "foodName": "Mantı",
+      "portionGrams": 250.0,
+      "confidenceScore": 0.92,
+      "nutrition": { "calories": 438.0, "proteinGrams": 16.3, "carbsGrams": 57.5, "fatGrams": 15.5, "fiberGrams": 3.0 },
+      "allergens": ["gluten", "lactose"],
+      "ingredients": [
+        { "name": "Hamur & Kıyma", "grams": 155.0, "calories": 316.1 },
+        { "name": "Sarımsaklı Yoğurt", "grams": 70.0, "calories": 44.2 },
+        { "name": "Salçalı Tereyağı Sosu", "grams": 25.0, "calories": 77.7 }
+      ]
+    }
+  ]
+}
+```
+
+---
+
+## 6. Bitirme Jürisi için 4G/5G HTTPS Demosu: Cloudflare Quick Tunnel (`cloudflared`)
+
+Üniversite Wi-Fi ağlarında cihazlar arası yerel erişim (AP Isolation) kapalıysa veya iPhone'dan 4G/5G mobil veri üzerinden doğrudan laptop'taki FastAPI + LM Studio/Ollama + PostgreSQL + MongoDB yığınına güvenli **HTTPS** ile bağlanmak için Cloudflare Quick Tunnel kullanılabilir:
+
+1. **Kurulum (Mac — Homebrew):**
+   ```bash
+   brew install cloudflared
+   ```
+2. **Backend + AI + DB çalışırken hızlı HTTPS tüneli açın (hesap gerektirmez):**
+   ```bash
+   cloudflared tunnel --url http://localhost:8000
+   ```
+3. Terminalde üretilen geçici HTTPS adresini (`https://<random-slug>.trycloudflare.com`) kullanın:
+   - **Mobil Tarayıcı / Web Test Konsolu:** `https://<random-slug>.trycloudflare.com/app`
+   - **OpenAPI / Swagger:** `https://<random-slug>.trycloudflare.com/api/v1/docs`
+   - **iOS / Expo Mobil Uygulama (`mobile/.env`):**
+     ```env
+     EXPO_PUBLIC_API_URL=https://<random-slug>.trycloudflare.com/api/v1
+     EXPO_PUBLIC_API_BASE_URL=https://<random-slug>.trycloudflare.com/api/v1
+     EXPO_PUBLIC_USE_MOCK_DATA=false
+     ```
+4. **Güvenlik ve Jüri Notu:** Tünel yalnızca terminal açıkken aktiftir; HTTPS sertifikası otomatik sağlanır (iOS ATS / Safari kamera izinleri ek ayar gerektirmeden çalışır). Demo bitiminde `Ctrl+C` ile tüneli kapatın.

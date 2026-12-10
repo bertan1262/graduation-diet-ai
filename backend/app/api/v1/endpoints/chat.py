@@ -1,7 +1,7 @@
 import json
 import logging
 import time
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -40,6 +40,7 @@ from app.services.prompt_builder import (
     build_menu_polish_payload,
     extract_json_object,
     extract_profile_deterministic,
+    extract_suggested_meal_from_text,
     parse_polished_menu_response,
 )
 
@@ -87,6 +88,19 @@ async def _resolve_session_id(
         if latest:
             return latest
     return new_session_id()
+
+
+_SUGGESTED_MEAL_OPEN = "[SUGGESTED_MEAL]"
+
+
+def _partial_tag_prefix_len(text: str, marker: str = _SUGGESTED_MEAL_OPEN) -> int:
+    """Returns the length of the longest suffix of `text` that starts `marker` (case-insensitive)."""
+    upper = text.upper()
+    max_len = min(len(upper), len(marker) - 1)
+    for k in range(max_len, 0, -1):
+        if upper.endswith(marker[:k]):
+            return k
+    return 0
 
 
 def _parse_suggested_meal(raw: Optional[dict]) -> Optional[SuggestedMeal]:
@@ -175,10 +189,16 @@ async def send_chat_message(
     ai_available = True
     try:
         completion = await ai_client.request_chat_completion(ai_payload)
-        reply_text = completion.text
+        clean_text, extracted_meal = extract_suggested_meal_from_text(completion.text)
+        suggested_meal = _parse_suggested_meal(completion.suggested_meal or extracted_meal)
+        if not clean_text and suggested_meal is not None:
+            clean_text = (
+                f"{suggested_meal.name} ({int(round(suggested_meal.portionGrams))} g, "
+                f"{int(round(suggested_meal.calories))} kcal) öneriyorum."
+            )
+        reply_text = clean_text or completion.text
         model_name = completion.model
         safety_flag = verdict.flagged or completion.safety_flag
-        suggested_meal = _parse_suggested_meal(completion.suggested_meal)
     except ai_client.AIServiceError as exc:
         logger.warning("AI chat service failed [%s]: %s", request_id, exc)
         if not settings.AI_MOCK_FALLBACK:
@@ -277,40 +297,82 @@ async def stream_chat_message(
             verdict=verdict,
         )
 
-        chunks: List[str] = []
+        raw_chunks: List[str] = []
+        pending = ""
+        suppressing = False
+        emitted_any = False
         model_name = "local-llm"
         ai_available = True
 
         try:
             async for delta, used_model in ai_client.stream_chat_completion(ai_payload):
-                chunks.append(delta)
+                raw_chunks.append(delta)
                 model_name = used_model
-                yield f"data: {json.dumps({'delta': delta, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
+                if suppressing:
+                    continue
+                pending += delta
+                idx = pending.upper().find(_SUGGESTED_MEAL_OPEN)
+                if idx != -1:
+                    safe_prefix = pending[:idx].rstrip()
+                    if safe_prefix:
+                        emitted_any = True
+                        yield f"data: {json.dumps({'delta': safe_prefix, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
+                    pending = ""
+                    suppressing = True
+                    continue
+
+                hold = _partial_tag_prefix_len(pending)
+                if hold:
+                    to_emit = pending[:-hold]
+                    pending = pending[-hold:]
+                else:
+                    to_emit = pending
+                    pending = ""
+
+                if to_emit:
+                    emitted_any = True
+                    yield f"data: {json.dumps({'delta': to_emit, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
         except ai_client.AIServiceError as exc:
             logger.warning("AI chat stream failed [%s]: %s", request_id, exc)
-            if not chunks:
+            if not raw_chunks:
                 if not settings.AI_MOCK_FALLBACK:
                     yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
                     return
                 fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
-                chunks.append(fallback)
+                raw_chunks.append(fallback)
                 model_name = "offline-fallback"
                 ai_available = False
+                emitted_any = True
                 yield f"data: {json.dumps({'delta': fallback, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
 
-        full_text = "".join(chunks).strip()
-        if not full_text:
-            full_text = _offline_fallback_reply(payload.message, payload.user_context, profile)
+        if not suppressing and pending:
+            emitted_any = True
+            yield f"data: {json.dumps({'delta': pending, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+
+        raw_full = "".join(raw_chunks)
+        clean_text, extracted_meal = extract_suggested_meal_from_text(raw_full)
+        suggested_meal = _parse_suggested_meal(extracted_meal)
+
+        if not clean_text and suggested_meal is not None:
+            clean_text = (
+                f"{suggested_meal.name} ({int(round(suggested_meal.portionGrams))} g, "
+                f"{int(round(suggested_meal.calories))} kcal) öneriyorum."
+            )
+            if not emitted_any:
+                yield f"data: {json.dumps({'delta': clean_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+
+        if not clean_text:
+            clean_text = _offline_fallback_reply(payload.message, payload.user_context, profile)
             model_name = "offline-fallback"
             ai_available = False
-            yield f"data: {json.dumps({'delta': full_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'delta': clean_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
 
         saved = await store.save_turn(
             NewChatTurn(
                 session_id=session_id,
                 user_id=user_id,
                 user_message=payload.message,
-                assistant_response=full_text,
+                assistant_response=clean_text,
                 safety_flag_triggered=verdict.flagged,
                 triggered_keywords=verdict.matched_keywords,
                 user_context_snapshot=diet_dict,
@@ -318,7 +380,19 @@ async def stream_chat_message(
                 latency_ms=round((time.perf_counter() - started) * 1000, 1),
             )
         )
-        yield f"data: {json.dumps({'done': True, 'id': saved.id, 'session_id': session_id, 'timestamp': saved.created_at.isoformat(), 'safety_flag_triggered': verdict.flagged, 'isMedicalWarning': verdict.flagged, 'model': model_name, 'ai_available': ai_available}, ensure_ascii=False)}\n\n"
+        done_payload: Dict[str, Any] = {
+            "done": True,
+            "id": saved.id,
+            "session_id": session_id,
+            "timestamp": saved.created_at.isoformat(),
+            "safety_flag_triggered": verdict.flagged,
+            "isMedicalWarning": verdict.flagged,
+            "model": model_name,
+            "ai_available": ai_available,
+        }
+        if suggested_meal is not None:
+            done_payload["suggestedMeal"] = suggested_meal.model_dump(exclude_none=True)
+        yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         sse_generator(),

@@ -59,8 +59,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     [step]
   );
 
-  // Form State initialized with current user profile or standard defaults
-  const [name, setName] = useState(userProfile.name || 'Bertan Beyal');
+  // Form State initialized with current user profile or clean defaults
+  const [name, setName] = useState(isEditing ? userProfile.name || '' : '');
   const [gender, setGender] = useState<'male' | 'female'>(userProfile.gender || 'male');
   const [age, setAge] = useState(userProfile.age ? String(userProfile.age) : '22');
   const [heightCm, setHeightCm] = useState(
@@ -754,6 +754,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       <ScrollView
         contentContainerStyle={styles.summaryContainer}
         showsVerticalScrollIndicator={false}
+        keyboardDismissMode="interactive"
       >
         {/* Confetti Header */}
         <View style={styles.summaryHeader}>
@@ -1061,6 +1062,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
         contentContainerStyle={styles.wizardScrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
         scrollEnabled={!isDraggingRuler}
       >
         {/* ------------------------------------------------------------------ */}

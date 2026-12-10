@@ -12,10 +12,13 @@ import {
 } from 'react-native';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
-import { FoodItemDetection, MealType } from '../../types';
+import { FoodItemDetection, IngredientEstimate, MealType } from '../../types';
 import { MOCK_DETECTED_MEAL } from '../../constants/mockData';
 import { useDietStore } from '../../store/useDietStore';
+import { apiService } from '../../services/api';
 import { PortionSlider } from './PortionSlider';
+import { IngredientsBreakdownBox } from './IngredientsBreakdownBox';
+import { AppIcon } from '../common/AppIcon';
 import { matchUserAllergens } from '../../utils/allergenMatcher';
 
 export interface LoggedMealPayload {
@@ -37,6 +40,7 @@ export interface LoggedMealPayload {
 interface FoodAnalysisModalProps {
   visible: boolean;
   imageUri: string | null;
+  plateName?: string | null;
   detectedFood?: FoodItemDetection;
   detectedFoods?: FoodItemDetection[];
   onClose: () => void;
@@ -77,6 +81,7 @@ interface EditablePlateItem {
   baseCarbs: number;
   baseFat: number;
   baseFiber: number;
+  baseIngredients?: IngredientEstimate[] | null;
 }
 
 function buildInitialPlateItems(
@@ -98,6 +103,7 @@ function buildInitialPlateItems(
       baseFiber:
         f.nutrition.fiberGrams ??
         Math.round((f.nutrition.carbsGrams || 0) * 0.15 * 10) / 10,
+      baseIngredients: f.ingredients ?? null,
     }));
   }
 
@@ -114,6 +120,7 @@ function buildInitialPlateItems(
         baseCarbs: detectedFood.nutrition.carbsGrams ?? 0,
         baseFat: detectedFood.nutrition.fatGrams ?? 6.5,
         baseFiber: detectedFood.nutrition.fiberGrams ?? 2.4,
+        baseIngredients: detectedFood.ingredients ?? null,
       },
     ];
   }
@@ -131,6 +138,10 @@ function buildInitialPlateItems(
         baseCarbs: 0,
         baseFat: 6.5,
         baseFiber: 0,
+        baseIngredients: [
+          { name: 'Tavuk göğsü', grams: 165, calories: 272 },
+          { name: 'Zeytinyağı & baharat marine', grams: 15, calories: 25 },
+        ],
       },
       {
         id: 'item-2',
@@ -143,6 +154,12 @@ function buildInitialPlateItems(
         baseCarbs: 28.4,
         baseFat: 6.1,
         baseFiber: 4.8,
+        baseIngredients: [
+          { name: 'Haşlanmış kinoa', grams: 80, calories: 96 },
+          { name: 'Akdeniz yeşilliği & roka', grams: 35, calories: 10 },
+          { name: 'Çeri domates & salatalık', grams: 25, calories: 8 },
+          { name: 'Zeytinyağlı nar ekşili sos', grams: 10, calories: 71 },
+        ],
       },
     ];
   }
@@ -159,6 +176,7 @@ const PIN_COORDINATES: { top: `${number}%`; left: `${number}%` }[] = [
 export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
   visible,
   imageUri,
+  plateName,
   detectedFood,
   detectedFoods,
   onClose,
@@ -169,6 +187,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
   const addMeal = useDietStore((state) => state.addMeal);
+  const updateMeal = useDietStore((state) => state.updateMeal);
   const [selectedMealType, setSelectedMealType] = useState<MealType>('lunch');
   const [isSaved, setIsSaved] = useState(false);
   const [activeItemIndex, setActiveItemIndex] = useState(0);
@@ -227,6 +246,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
           baseProtein: alt.protein,
           baseCarbs: alt.carbs,
           baseFat: alt.fat,
+          baseIngredients: null,
           confidenceScore: 0.96, // User explicitly confirmed
         };
       }
@@ -307,7 +327,15 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
           : undefined,
     };
 
-    addMeal(mealPayload);
+    const createdMeal = addMeal(mealPayload);
+    apiService
+      .createMealLog(mealPayload)
+      .then((res) => {
+        if (res?.id && createdMeal?.id) {
+          updateMeal(createdMeal.id, { backendMealId: res.id });
+        }
+      })
+      .catch(() => {});
 
     if (onConfirm) {
       onConfirm(mealPayload);
@@ -386,7 +414,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
               activeOpacity={0.7}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             >
-              <Text style={styles.closeIconText}>✕</Text>
+              <AppIcon name="x" size={18} color={theme.textSecondary} strokeWidth={2.2} />
             </TouchableOpacity>
           </View>
 
@@ -462,6 +490,21 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
               </View>
             )}
 
+            {/* Separate Plate Name Banner (distinct from individual dish items & ingredients) */}
+            {Boolean(plateName && plateName.trim()) && (
+              <View style={styles.plateNameCard}>
+                <View style={styles.plateNameIconCircle}>
+                  <AppIcon name="sparkles" size={15} color={theme.primary} strokeWidth={2.2} />
+                </View>
+                <View style={styles.plateNameTextCol}>
+                  <Text style={styles.plateNameBadge}>TABAK ADI</Text>
+                  <Text style={styles.plateNameTitle} numberOfLines={2}>
+                    {plateName?.trim()}
+                  </Text>
+                </View>
+              </View>
+            )}
+
             {/* Multi-Item Plate Tabs (Horizontal ScrollView prevents letter-by-letter squashing on breakfast plates) */}
             {plateItems.length > 1 && (
               <View style={styles.plateItemsSection}>
@@ -519,13 +562,25 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                         },
                       ]}
                     >
+                      <AppIcon
+                        name={confidencePercent < 75 ? 'alert' : 'shield'}
+                        size={12}
+                        color={
+                          confidencePercent < 75
+                            ? '#B45309'
+                            : isDarkMode
+                            ? theme.primary
+                            : Colors.primaryDark
+                        }
+                        strokeWidth={2.2}
+                      />
                       <Text
                         style={[
                           styles.confidenceTagText,
                           confidencePercent < 75 && { color: '#B45309' },
                         ]}
                       >
-                        {confidencePercent < 75 ? '⚠️' : '🛡️'} %{confidencePercent} Güven
+                        %{confidencePercent} Güven
                       </Text>
                     </View>
 
@@ -534,8 +589,16 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                       onPress={() => setShowDisambiguation(!showDisambiguation)}
                       activeOpacity={0.7}
                     >
+                      {!showDisambiguation && (
+                        <AppIcon
+                          name="search"
+                          size={12}
+                          color={isDarkMode ? theme.primary : Colors.primaryDark}
+                          strokeWidth={2.1}
+                        />
+                      )}
                       <Text style={styles.disambiguateButtonText}>
-                        {showDisambiguation ? 'Kapat' : 'Tahmin Yanlış mı? 🔍'}
+                        {showDisambiguation ? 'Kapat' : 'Tahmin Yanlış mı?'}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -589,7 +652,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                   </Text>
                 </View>
                 <View style={styles.calorieIconCircle}>
-                  <Text style={styles.calorieIcon}>🔥</Text>
+                  <AppIcon name="flame" size={22} color={theme.calories} strokeWidth={2.2} />
                 </View>
               </View>
 
@@ -713,6 +776,17 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
               baseValue={activeItem.baseGrams}
               onChange={handleUpdateItemGrams}
             />
+
+            {/* Dedicated Estimated Ingredients & Grams Box (live-scaled with portion slider) */}
+            {activeItem.baseIngredients && activeItem.baseIngredients.length > 0 && (
+              <IngredientsBreakdownBox
+                ingredients={activeItem.baseIngredients}
+                scaleRatio={
+                  activeItem.currentGrams / (activeItem.baseGrams > 0 ? activeItem.baseGrams : 1)
+                }
+                isDarkMode={isDarkMode}
+              />
+            )}
 
             {/* Meal Type Selector */}
             <View style={styles.sectionBox}>
@@ -927,6 +1001,42 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: '#FFFFFF',
       fontWeight: '700',
     },
+    plateNameCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.12)' : Colors.primaryMuted,
+      borderRadius: BorderRadius.lg,
+      paddingHorizontal: Spacing.md,
+      paddingVertical: Spacing.sm + 2,
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.35)' : Colors.primaryLight,
+      marginBottom: Spacing.sm + 2,
+    },
+    plateNameIconCircle: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.2)' : '#FFFFFF',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: Spacing.sm,
+    },
+    plateNameTextCol: {
+      flex: 1,
+    },
+    plateNameBadge: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '700',
+      letterSpacing: 0.7,
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    plateNameTitle: {
+      ...Typography.bodyBold,
+      fontSize: 15,
+      color: theme.textPrimary,
+      marginTop: 1,
+    },
     plateItemsSection: {
       marginBottom: Spacing.sm,
     },
@@ -999,6 +1109,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       alignItems: 'center',
     },
     confidenceTag: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
       backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryLight,
       paddingHorizontal: Spacing.sm,
       paddingVertical: 3,
@@ -1012,6 +1125,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       fontWeight: '700',
     },
     disambiguateButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
       paddingHorizontal: Spacing.sm,
       paddingVertical: 3,
       borderRadius: BorderRadius.full,

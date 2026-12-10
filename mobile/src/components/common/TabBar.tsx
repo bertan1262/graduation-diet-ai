@@ -6,22 +6,23 @@ import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
+import { AppIcon, AppIconName } from './AppIcon';
 
 export type TabKey = 'dashboard' | 'plan' | 'camera' | 'chat' | 'profile';
 
 interface TabItem {
   key: TabKey;
   label: string;
-  icon: string;
+  icon: AppIconName;
   isSpecialAction?: boolean;
 }
 
 const TABS: TabItem[] = [
-  { key: 'dashboard', label: 'Özet', icon: '📊' },
-  { key: 'plan', label: 'Plan', icon: '🥗' },
-  { key: 'camera', label: 'Kamera', icon: '📸', isSpecialAction: true },
-  { key: 'chat', label: 'Danışman', icon: '💬' },
-  { key: 'profile', label: 'Profil', icon: '👤' },
+  { key: 'dashboard', label: 'Özet', icon: 'dashboard' },
+  { key: 'plan', label: 'Plan', icon: 'plan' },
+  { key: 'camera', label: 'Kamera', icon: 'camera', isSpecialAction: true },
+  { key: 'chat', label: 'Danışman', icon: 'chat' },
+  { key: 'profile', label: 'Profil', icon: 'profile' },
 ];
 
 interface TabBarProps {
@@ -93,7 +94,7 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onTabChange }) => {
                   isActive && { backgroundColor: theme.primaryDark, transform: [{ scale: 1.05 }] },
                 ]}
               >
-                <Text style={styles.specialIcon}>{tab.icon}</Text>
+                <AppIcon name={tab.icon} size={24} color="#FFFFFF" strokeWidth={2.2} />
               </View>
               <Text
                 style={[
@@ -121,7 +122,18 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onTabChange }) => {
                 isActive && { backgroundColor: theme.primaryMuted },
               ]}
             >
-              <Text style={styles.tabIcon}>{tab.icon}</Text>
+              <AppIcon
+                name={tab.icon}
+                size={21}
+                color={
+                  isActive
+                    ? isDarkMode
+                      ? theme.primary
+                      : Colors.primaryDark
+                    : theme.tabInactive
+                }
+                strokeWidth={isActive ? 2.2 : 1.9}
+              />
             </View>
             <Text
               style={[

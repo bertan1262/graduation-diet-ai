@@ -1,6 +1,6 @@
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -12,30 +12,46 @@ from llm_client import (
 )
 
 VISION_SYSTEM_PROMPT = """Sen Türk mutfağı ve paketli gıdalar konusunda uzman bir klinik beslenme görüntü analiz asistanısın.
-Görevin, gönderilen fotoğraftaki yiyecek veya paketli ürünü doğru tanımak, porsiyon gramajını ve makrolarını tahmin ederek SADECE geçerli tek bir JSON nesnesi döndürmektir.
+Görevin, gönderilen fotoğraftaki tabağı/ürünü adlandırmak, ana yiyecekleri tanımak, her yemeğin tahmini içindekiler (malzeme + gram) dökümünü çıkarmak ve porsiyon/makro değerlerini tahmin ederek SADECE geçerli tek bir JSON nesnesi döndürmektir.
 
 KRİTİK TANIMA VE GRUPLAMA KURALLARI:
-1. TÜRK MUTFAĞI AYRIMI (ÇOK ÖNEMLİ):
+1. TABAK ADI (plate_name) vs ANA YEMEKLER (detected_items) vs İÇİNDEKİLER (ingredients) AYRIMI:
+   - "plate_name": Tüm tabağı veya paketli ürünü özetleyen kısa, doğal Türkçe ad (2-4 kelime). Örnek: "Türk Kahvaltı Tabağı", "Yoğurtlu Mantı", "Hazır Noodle (75g)", "Izgara Köfte & Pilav".
+   - "detected_items": Tabaktaki ana yemek(ler)i veya ürünleri listele (en fazla 6 ana öğe). Tek bir ana yemeği (ör. Mantı veya İskender) ham içindekilerine bölerek ayrı detected_items yapma; onu tek bir ana yemek olarak yaz ve içindekilerini "ingredients" dizisinde göster!
+   - "ingredients": Her ana yemeğin tahmini bileşenleri ve gramajları (toplamları yaklaşık estimated_grams kadar olsun).
+     * Örnek Mantı (250g): Hamur & Kıyma ~155g (%62), Sarımsaklı Yoğurt ~70g (%28), Salçalı Tereyağı Sosu ~25g (%10).
+     * Örnek Kahvaltı Tabağı: Yumurta, Beyaz Peynir, Domates, Salatalık, Zeytin, Ekmek.
+     * Örnek Hazır Noodle (75g): Kurutulmuş Erişte 65g, Baharat & Yağ Paketi 10g.
+2. TÜRK MUTFAĞI AYRIMI (ÇOK ÖNEMLİ):
    - Küçük bohça/üçgen hamur parçaları üzerinde sarımsaklı yoğurt ve kırmızı biberli/salçalı yağ sosu varsa bu kesinlikle "Mantı"dır; ASLA "yumurta" veya "haşlanmış yumurta" deme!
    - Domates-biberli çırpılmış yumurta "Menemen", bütün/dilimlenmiş beyaz-sarı yumurta "Haşlanmış Yumurta" veya "Sahanda Yumurta"dır.
    - Kıvrımlı hazır erişte veya paketli noodle görüyorsan "Hazır Noodle" yaz.
    - Diğer yaygın Türk yemeklerini doğru adlandır: Lahmacun, Pide, Börek, Simit, Poğaça, Mercimek Çorbası, Kuru Fasulye, Nohut, Bulgur Pilavı, Pirinç Pilavı, Izgara Köfte, Tavuk Döner, Et Döner, İskender, Karnıyarık, Zeytinyağlı Taze Fasulye, Yaprak Sarma, Cacık, Çoban Salata.
-2. PAKETLİ ÜRÜN VE ETİKET OKUMA:
+3. PAKETLİ ÜRÜN VE ETİKET OKUMA:
    - Fotoğrafta paketli bir gıda (ör. 75g hazır noodle, protein bar, süt, bisküvi) ve üzerinde gramaj veya besin değerleri tablosu okunabiliyorsa, paket üzerindeki gramajı ve besin değerlerini esas al ve "from_package_label": true yaz.
-3. GENEL TABAK GRUPLAMA (KALABALIK KAHVALTI / KARIŞIK TABAK):
+4. GENEL TABAK GRUPLAMA (KALABALIK KAHVALTI / KARIŞIK TABAK):
    - Tabağı 10-15 ufak parçaya bölme; en fazla 5-6 sade ve anlaşılır ana yemek/grup döndür.
-   - Kalabalık kahvaltı tabaklarında benzer öğeleri sade genel isimlerle grupla (ör. "Domates & Salatalık", "Peynir Tabağı", "Zeytin", "Yumurta", "Ekmek", "Bal & Tereyağı").
-   - Yemek adları kısa, doğal Türkçe olsun (en fazla 2-3 kelime).
-4. ASLA 0 KALORİ DÖNDÜRME:
+   - Kalabalık kahvaltı tabaklarında "plate_name": "Türk Kahvaltı Tabağı" yaz ve ana grupları (ör. "Yumurta", "Beyaz Peynir", "Domates & Salatalık", "Zeytin", "Ekmek") sade Türkçe adlarla listele.
+   - Yemek adları kısa, doğal Türkçe olsun (en fazla 2-4 kelime).
+5. ASLA 0 KALORİ DÖNDÜRME:
    - Su, sade çay veya sade filtre kahve dışındaki her yiyecek için estimated_grams, estimated_calories, estimated_protein, estimated_carbs ve estimated_fat değerlerini mutlaka gerçekçi pozitif sayılar olarak doldur."""
 
 VISION_USER_PROMPT = (
-    "Bu fotoğraftaki yiyecekleri analiz et ve SADECE aşağıdaki şemaya uygun geçerli tek bir JSON nesnesi döndür (ekstra metin veya markdown yazma):\n"
-    '{"detected_items": [{"food_name": "Mantı", "estimated_grams": 250, "confidence": 0.92, '
-    '"estimated_calories": 430, "estimated_protein": 15.0, "estimated_carbs": 58.0, '
-    '"estimated_fat": 15.0, "estimated_fiber": 2.5, "allergens": ["gluten", "lactose"], "from_package_label": false}]}\n'
-    "En fazla 6 ana öğe döndür; paket üzerinde gramaj/kalori yazıyorsa doğrudan paketten oku."
+    "Bu fotoğraftaki tabağı ve yiyecekleri analiz et; SADECE aşağıdaki şemaya uygun geçerli tek bir JSON nesnesi döndür (ekstra metin veya markdown yazma):\n"
+    '{"plate_name": "Yoğurtlu Mantı", "detected_items": [{"food_name": "Mantı", "estimated_grams": 250, "confidence": 0.92, '
+    '"estimated_calories": 438, "estimated_protein": 16.3, "estimated_carbs": 57.5, '
+    '"estimated_fat": 15.5, "estimated_fiber": 3.0, "allergens": ["gluten", "lactose"], "from_package_label": false, '
+    '"ingredients": [{"name": "Hamur & Kıyma", "grams": 155, "calories": 316}, '
+    '{"name": "Sarımsaklı Yoğurt", "grams": 70, "calories": 44}, '
+    '{"name": "Salçalı Tereyağı Sosu", "grams": 25, "calories": 78}]}]}\n'
+    "En fazla 6 ana öğe döndür; her öğenin tahmini içindekiler (ingredients) ve gramajlarını ekle; paket üzerinde gramaj/kalori yazıyorsa doğrudan paketten oku."
 )
+
+
+class _Malzeme(BaseModel):
+    name: str
+    grams: float = Field(default=0.0, ge=0.0)
+    calories: Optional[float] = None
 
 
 class _Yemek(BaseModel):
@@ -49,10 +65,12 @@ class _Yemek(BaseModel):
     estimated_fiber: Optional[float] = None
     allergens: Optional[List[str]] = None
     from_package_label: bool = False
+    ingredients: Optional[List[_Malzeme]] = None
 
 
 class _Tespit(BaseModel):
-    detected_items: list[_Yemek]
+    plate_name: Optional[str] = None
+    detected_items: List[_Yemek]
 
 
 def _norm_tr(text: str) -> str:
@@ -179,6 +197,179 @@ TURKISH_NUTRITION_DB: Dict[str, Dict[str, Any]] = {
     "kahve":           {"calories": 2,   "protein": 0.1,  "carbs": 0.3,  "fat": 0.0,  "fiber": 0.0, "allergens": []},
 }
 
+# Yaygın yemekler için varsayılan tahmini içindekiler (malzeme adı, ağırlık oranı, 100g referans kcal).
+# Oranlar toplamı 1.0 olup estimated_grams değerine ölçeklenir.
+DEFAULT_DISH_INGREDIENTS: Dict[str, List[Tuple[str, float, float]]] = {
+    "manti": [
+        ("Hamur & Kıyma", 0.62, 210.0),
+        ("Sarımsaklı Yoğurt", 0.28, 65.0),
+        ("Salçalı Tereyağı Sosu", 0.10, 320.0),
+    ],
+    "menemen": [
+        ("Yumurta", 0.35, 155.0),
+        ("Domates", 0.35, 18.0),
+        ("Yeşil Biber", 0.18, 24.0),
+        ("Zeytinyağı / Tereyağı", 0.12, 780.0),
+    ],
+    "iskender": [
+        ("Yaprak Et Döner", 0.35, 225.0),
+        ("Tırnak Pide", 0.30, 265.0),
+        ("Yoğurt", 0.18, 65.0),
+        ("Domates Sosu", 0.10, 75.0),
+        ("Kızgın Tereyağı", 0.07, 717.0),
+    ],
+    "doner": [
+        ("Yaprak Et / Tavuk Döner", 0.72, 215.0),
+        ("Domates & Soğan Garnitür", 0.18, 28.0),
+        ("Pide / Lavaş", 0.10, 260.0),
+    ],
+    "kofte": [
+        ("Dana Kıyma", 0.75, 240.0),
+        ("Ekmek İçi / Galeta Unu", 0.12, 260.0),
+        ("Soğan & Baharat", 0.13, 45.0),
+    ],
+    "hazir noodle": [
+        ("Kurutulmuş Erişte", 65.0 / 75.0, 460.0),
+        ("Baharat & Yağ Paketi", 10.0 / 75.0, 390.0),
+    ],
+    "noodle": [
+        ("Kurutulmuş Erişte", 65.0 / 75.0, 460.0),
+        ("Baharat & Yağ Paketi", 10.0 / 75.0, 390.0),
+    ],
+    "lahmacun": [
+        ("İnce Hamur", 0.58, 255.0),
+        ("Kıymalı Sebzeli Harç", 0.34, 195.0),
+        ("Maydanoz & Soğan", 0.08, 35.0),
+    ],
+    "pide": [
+        ("Pide Hamuru", 0.55, 265.0),
+        ("İç Harç (Kıyma / Kaşar)", 0.35, 285.0),
+        ("Tereyağı & Sebze", 0.10, 220.0),
+    ],
+    "tost": [
+        ("Tost Ekmeği", 0.55, 255.0),
+        ("Kaşar Peyniri", 0.35, 350.0),
+        ("Tereyağı / Sucuk", 0.10, 450.0),
+    ],
+    "hamburger": [
+        ("Dana Köfte", 0.40, 250.0),
+        ("Hamburger Ekmeği", 0.34, 265.0),
+        ("Cheddar Peyniri & Sos", 0.14, 340.0),
+        ("Marul, Domates & Turşu", 0.12, 22.0),
+    ],
+    "pizza": [
+        ("Pizza Hamuru", 0.48, 265.0),
+        ("Mozzarella Peyniri", 0.25, 285.0),
+        ("Domates Sosu", 0.15, 65.0),
+        ("Üst Malzemeler", 0.12, 220.0),
+    ],
+    "kahvalti": [
+        ("Yumurta", 0.20, 155.0),
+        ("Beyaz Peynir", 0.16, 265.0),
+        ("Domates", 0.20, 18.0),
+        ("Salatalık", 0.16, 15.0),
+        ("Zeytin", 0.08, 145.0),
+        ("Ekmek", 0.20, 250.0),
+    ],
+    "salata": [
+        ("Domates & Salatalık", 0.50, 17.0),
+        ("Mevsim Yeşillikleri", 0.35, 22.0),
+        ("Zeytinyağı & Limon Sosu", 0.15, 220.0),
+    ],
+    "mercimek corbasi": [
+        ("Kırmızı Mercimek", 0.30, 115.0),
+        ("Et / Sebze Suyu", 0.52, 15.0),
+        ("Soğan & Havuç", 0.12, 42.0),
+        ("Zeytinyağı & Terbiye", 0.06, 650.0),
+    ],
+    "corba": [
+        ("Bakliyat / Sebze Bazı", 0.35, 110.0),
+        ("Et / Sebze Suyu", 0.55, 15.0),
+        ("Sıvı Yağ & Un Terbiyesi", 0.10, 320.0),
+    ],
+    "kuru fasulye": [
+        ("Haşlanmış Kuru Fasulye", 0.58, 140.0),
+        ("Salçalı Soğanlı Su", 0.34, 40.0),
+        ("Sıvı Yağ / Tereyağı", 0.08, 720.0),
+    ],
+}
+
+_BREAKFAST_HINTS = (
+    "yumurta",
+    "peynir",
+    "zeytin",
+    "domates",
+    "salatalik",
+    "ekmek",
+    "bal",
+    "tereyagi",
+    "recel",
+    "simit",
+    "pogaca",
+    "menemen",
+    "sucuk",
+    "kaymak",
+    "kahvalti",
+)
+
+
+def _match_default_ingredients(food_name: str) -> Optional[List[Tuple[str, float, float]]]:
+    """Longest-key Turkish-normalized match in DEFAULT_DISH_INGREDIENTS."""
+    norm = _norm_tr(food_name)
+    best_key = ""
+    best_recipe: Optional[List[Tuple[str, float, float]]] = None
+    for key, recipe in DEFAULT_DISH_INGREDIENTS.items():
+        if key in norm and len(key) > len(best_key):
+            best_key = key
+            best_recipe = recipe
+    return best_recipe
+
+
+def synthesize_default_ingredients(
+    food_name: str,
+    estimated_grams: float,
+    total_calories: float,
+) -> List[Dict[str, Any]]:
+    """
+    Synthesizes gram-scaled assumed ingredients summing to `estimated_grams`
+    with realistic per-ingredient calories when the Vision LLM omits `ingredients`.
+    """
+    recipe = _match_default_ingredients(food_name)
+    if not recipe or estimated_grams <= 0:
+        return []
+
+    target_g = round(float(estimated_grams), 1)
+    grams_list: List[float] = []
+    running_g = 0.0
+    for idx, (_, ratio, _) in enumerate(recipe):
+        if idx == len(recipe) - 1:
+            g = round(max(0.0, target_g - running_g), 1)
+        else:
+            g = round(target_g * ratio, 1)
+            running_g += g
+        grams_list.append(g)
+
+    raw_kcals = [
+        (g * ref_kcal_100g) / 100.0
+        for (_, _, ref_kcal_100g), g in zip(recipe, grams_list)
+    ]
+    raw_sum = sum(raw_kcals)
+    target_kcal = round(float(total_calories), 1)
+
+    result: List[Dict[str, Any]] = []
+    running_kcal = 0.0
+    for idx, ((ing_name, _, _), g, raw_c) in enumerate(zip(recipe, grams_list, raw_kcals)):
+        if target_kcal > 0 and raw_sum > 0:
+            if idx == len(recipe) - 1:
+                c = round(max(0.0, target_kcal - running_kcal), 1)
+            else:
+                c = round(raw_c * (target_kcal / raw_sum), 1)
+                running_kcal += c
+        else:
+            c = round(raw_c, 1)
+        result.append({"name": ing_name, "grams": g, "calories": c})
+    return result
+
 
 class FoodDetectorEngine:
     def __init__(self, model: Optional[str] = None):
@@ -275,6 +466,63 @@ class FoodDetectorEngine:
             "nutrition_source": "vision_estimate",
         }
 
+    def _resolve_ingredients(self, y: _Yemek, item_calories: float) -> List[Dict[str, Any]]:
+        valid_llm = [
+            ing
+            for ing in (y.ingredients or [])
+            if isinstance(ing.name, str) and ing.name.strip() and ing.grams > 0
+        ]
+        if valid_llm:
+            total_ing_g = sum(float(ing.grams) for ing in valid_llm)
+            resolved: List[Dict[str, Any]] = []
+            for ing in valid_llm:
+                grams = round(float(ing.grams), 1)
+                if ing.calories is not None and ing.calories >= 0:
+                    kcal = round(float(ing.calories), 1)
+                else:
+                    besin = self._tabloda_bul(ing.name)
+                    if besin is not None:
+                        kcal = round((besin["calories"] * grams) / 100.0, 1)
+                    elif item_calories > 0 and total_ing_g > 0:
+                        kcal = round(item_calories * (grams / total_ing_g), 1)
+                    else:
+                        kcal = 0.0
+                resolved.append({
+                    "name": ing.name.strip(),
+                    "grams": grams,
+                    "calories": kcal,
+                })
+            return resolved
+
+        return synthesize_default_ingredients(
+            food_name=y.food_name,
+            estimated_grams=y.estimated_grams,
+            total_calories=item_calories,
+        )
+
+    def _resolve_plate_name(self, raw_plate_name: Optional[str], items: List[Dict[str, Any]]) -> str:
+        if isinstance(raw_plate_name, str) and raw_plate_name.strip():
+            return raw_plate_name.strip()
+        if not items:
+            return "Yemek Tabağı"
+        if len(items) == 1:
+            single = items[0]
+            norm = _norm_tr(single["food_name"])
+            if "noodle" in norm:
+                return f"{single['food_name']} ({int(round(single['estimated_grams']))}g)"
+            if "manti" in norm:
+                return "Yoğurtlu Mantı"
+            return single["food_name"]
+
+        breakfast_matches = sum(
+            1 for it in items if any(h in _norm_tr(it["food_name"]) for h in _BREAKFAST_HINTS)
+        )
+        if breakfast_matches >= 2:
+            return "Türk Kahvaltı Tabağı"
+        if len(items) == 2:
+            return f"{items[0]['food_name']} & {items[1]['food_name']}"
+        return f"{items[0]['food_name']} Tabağı"
+
     def analyze_image(self, image_base64: str) -> Dict[str, Any]:
         data_url = self._to_data_url(image_base64)
         messages = [
@@ -291,7 +539,7 @@ class FoodDetectorEngine:
             messages,
             model=self.model,
             temperature=0.0,
-            max_tokens=1024,
+            max_tokens=1536,
         )
         json_str = _extract_json_str(raw_reply)
         parsed = json.loads(json_str)
@@ -301,6 +549,7 @@ class FoodDetectorEngine:
         # Cap at 6 main items to keep breakfast/mixed plates readable and uncluttered
         for y in tespit.detected_items[:6]:
             nut = self._resolve_item_nutrition(y)
+            ingredients = self._resolve_ingredients(y, item_calories=nut["calories"])
             items.append({
                 "food_name": y.food_name.strip(),
                 "estimated_grams": y.estimated_grams,
@@ -311,11 +560,15 @@ class FoodDetectorEngine:
                 "fat": nut["fat"],
                 "fiber": nut["fiber"],
                 "allergens": nut["allergens"],
+                "ingredients": ingredients,
                 "in_nutrition_db": nut["in_nutrition_db"],
                 "nutrition_source": nut["nutrition_source"],
             })
 
+        plate_name = self._resolve_plate_name(tespit.plate_name, items)
+
         return {
+            "plate_name": plate_name,
             "detected_items": items,
             "total_calories": sum(i["calories"] for i in items),
             "total_protein": round(sum(i["protein"] for i in items), 1),

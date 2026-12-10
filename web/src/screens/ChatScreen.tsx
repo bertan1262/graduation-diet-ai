@@ -7,12 +7,132 @@ import {
   ShieldAlert,
   Sparkles,
   UserCheck,
+  Utensils,
   Wand2,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { ChatHistoryMessage } from '../api/types';
+import type { ChatHistoryMessage, SuggestedMeal } from '../api/types';
 import { useApp } from '../context/AppContext';
 import { ChatWorkflowCard } from '../components/ChatWorkflowCards';
+
+const MEAL_TYPE_LABELS: Record<SuggestedMeal['mealType'], string> = {
+  breakfast: '🌅 Kahvaltı',
+  lunch: '☀️ Öğle',
+  dinner: '🌙 Akşam',
+  snack: '🥜 Ara Öğün',
+};
+
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*)/g);
+  return tokens.map((token, idx) => {
+    const key = `${keyPrefix}-t-${idx}`;
+    if (token.startsWith('***') && token.endsWith('***') && token.length > 6) {
+      return (
+        <strong key={key} className="font-extrabold italic text-slate-900 dark:text-emerald-300">
+          {token.slice(3, -3)}
+        </strong>
+      );
+    }
+    if (
+      (token.startsWith('**') && token.endsWith('**') && token.length > 4) ||
+      (token.startsWith('__') && token.endsWith('__') && token.length > 4)
+    ) {
+      return (
+        <strong key={key} className="font-extrabold text-slate-900 dark:text-emerald-300">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      return (
+        <code
+          key={key}
+          className="px-1 py-0.5 rounded bg-slate-100 dark:bg-[#1E293B] font-mono text-[11px]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+      return (
+        <em key={key} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    }
+    return token.replace(/\*\*/g, '');
+  });
+}
+
+const AssistantMarkdown: React.FC<{ content: string; msgId: string }> = ({ content, msgId }) => {
+  const rawLines = content.replace(/\r\n/g, '\n').split('\n');
+  const nodes: React.ReactNode[] = [];
+  let prevBlank = false;
+
+  rawLines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    const key = `${msgId}-l-${idx}`;
+
+    if (!trimmed) {
+      if (!prevBlank && nodes.length > 0) {
+        nodes.push(<div key={key} className="h-1.5" />);
+      }
+      prevBlank = true;
+      return;
+    }
+    prevBlank = false;
+
+    if (/^([-*_]){3,}$/.test(trimmed)) {
+      nodes.push(<hr key={key} className="border-slate-200 dark:border-[#27354E] my-1.5" />);
+      return;
+    }
+
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.*)$/);
+    if (headingMatch) {
+      nodes.push(
+        <div
+          key={key}
+          className="text-[13px] font-extrabold text-slate-900 dark:text-white pt-1.5 pb-0.5 tracking-tight"
+        >
+          {renderInlineMarkdown(headingMatch[1], key)}
+        </div>
+      );
+      return;
+    }
+
+    const bulletMatch = trimmed.match(/^[•\-*+]\s+(.*)$/);
+    if (bulletMatch) {
+      nodes.push(
+        <div key={key} className="flex items-start gap-2 pl-0.5 py-0.5">
+          <span className="text-emerald-500 font-extrabold leading-relaxed shrink-0">•</span>
+          <span className="flex-1 break-words">{renderInlineMarkdown(bulletMatch[1], key)}</span>
+        </div>
+      );
+      return;
+    }
+
+    const orderedMatch = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
+    if (orderedMatch) {
+      nodes.push(
+        <div key={key} className="flex items-start gap-2 pl-0.5 py-0.5">
+          <span className="text-emerald-600 dark:text-emerald-400 font-extrabold leading-relaxed shrink-0">
+            {orderedMatch[1]}.
+          </span>
+          <span className="flex-1 break-words">{renderInlineMarkdown(orderedMatch[2], key)}</span>
+        </div>
+      );
+      return;
+    }
+
+    nodes.push(
+      <p key={key} className="break-words">
+        {renderInlineMarkdown(trimmed, key)}
+      </p>
+    );
+  });
+
+  return <div className="space-y-1">{nodes}</div>;
+};
 
 const WELCOME_MSG: ChatHistoryMessage = {
   id: 'welcome',
@@ -26,6 +146,7 @@ const WELCOME_MSG: ChatHistoryMessage = {
 export const ChatScreen: React.FC = () => {
   const {
     buildDietContext,
+    addLoggedMeal,
     user,
     profileInput,
     setProfileInput,
@@ -42,6 +163,7 @@ export const ChatScreen: React.FC = () => {
   const [extracting, setExtracting] = useState(false);
   const [sending, setSending] = useState(false);
   const [activeWorkflowStage, setActiveWorkflowStage] = useState<number | null>(null);
+  const [loggedSuggestedIds, setLoggedSuggestedIds] = useState<Record<string, boolean>>({});
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -153,6 +275,7 @@ export const ChatScreen: React.FC = () => {
         }),
         safety_flag_triggered: res.safety_flag_triggered,
         isMedicalWarning: res.isMedicalWarning,
+        suggestedMeal: res.suggestedMeal ?? null,
         model: res.model,
         ai_available: res.ai_available,
       };
@@ -230,7 +353,22 @@ export const ChatScreen: React.FC = () => {
     localStorage.removeItem('dietai_chat_session');
     setSessionId(null);
     setActiveWorkflowStage(null);
+    setLoggedSuggestedIds({});
     setMessages([WELCOME_MSG]);
+  };
+
+  const handleAddSuggestedMeal = (msgId: string, meal: SuggestedMeal) => {
+    if (loggedSuggestedIds[msgId]) return;
+    addLoggedMeal({
+      name: meal.name,
+      mealType: meal.mealType,
+      portionGrams: Math.round(meal.portionGrams),
+      calories: Math.round(meal.calories),
+      proteinGrams: Math.round(meal.proteinGrams),
+      carbsGrams: Math.round(meal.carbsGrams),
+      fatGrams: Math.round(meal.fatGrams),
+    });
+    setLoggedSuggestedIds((prev) => ({ ...prev, [msgId]: true }));
   };
 
   const ctx = buildDietContext();
@@ -326,7 +464,11 @@ export const ChatScreen: React.FC = () => {
                   </div>
                 )}
 
-                <div className="whitespace-pre-wrap">{msg.content}</div>
+                {isUser ? (
+                  <div className="whitespace-pre-wrap">{msg.content}</div>
+                ) : (
+                  <AssistantMarkdown content={msg.content} msgId={msg.id} />
+                )}
 
                 {msg.isWelcome && (
                   <div className="mt-3 pt-2.5 border-t border-slate-200 dark:border-[#27354E] flex flex-wrap gap-1.5">
@@ -358,6 +500,74 @@ export const ChatScreen: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {!isUser && msg.suggestedMeal && (() => {
+                const meal = msg.suggestedMeal;
+                const isAdded = Boolean(loggedSuggestedIds[msg.id]);
+                return (
+                  <div className="w-full max-w-[88%] rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-500/12 via-emerald-500/5 to-white dark:from-emerald-500/15 dark:via-emerald-950/30 dark:to-[#151D2F] p-3.5 shadow-xs space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                            <Utensils className="w-2.5 h-2.5" />
+                            {MEAL_TYPE_LABELS[meal.mealType] ?? '🍽️ Öğün'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#1E293B] text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                            {Math.round(meal.portionGrams)}g
+                          </span>
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {meal.name}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-xs font-extrabold shrink-0">
+                        {Math.round(meal.calories)} kcal
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[11px]">
+                      <div className="rounded-xl bg-blue-500/10 px-2 py-1.5">
+                        <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Protein</div>
+                        <div className="font-extrabold text-slate-900 dark:text-white">
+                          {Math.round(meal.proteinGrams)}g
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-amber-500/10 px-2 py-1.5">
+                        <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">Karb</div>
+                        <div className="font-extrabold text-slate-900 dark:text-white">
+                          {Math.round(meal.carbsGrams)}g
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-pink-500/10 px-2 py-1.5">
+                        <div className="text-[10px] font-bold text-pink-600 dark:text-pink-400">Yağ</div>
+                        <div className="font-extrabold text-slate-900 dark:text-white">
+                          {Math.round(meal.fatGrams)}g
+                        </div>
+                      </div>
+                    </div>
+
+                    {typeof meal.fiberGrams === 'number' && meal.fiberGrams > 0 && (
+                      <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 px-0.5">
+                        🌿 Lif: {Math.round(meal.fiberGrams)}g
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isAdded}
+                      onClick={() => handleAddSuggestedMeal(msg.id, meal)}
+                      className={`w-full py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                        isAdded
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-default'
+                          : 'bg-emerald-500 text-white hover:bg-emerald-600 shadow-xs'
+                      }`}
+                    >
+                      {isAdded ? 'Eklendi ✓' : '+ Günlüğe Ekle'}
+                    </button>
+                  </div>
+                );
+              })()}
 
               {msg.workflowStage && (
                 <div className="w-full max-w-[96%]">

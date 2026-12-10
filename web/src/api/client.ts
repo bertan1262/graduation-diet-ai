@@ -7,16 +7,22 @@ import type {
   ClinicalRisksPayload,
   ExchangeCalculationResponse,
   ExtractProfileResponse,
+  FoodSearchResponse,
   FoodsCatalogResponse,
   HealthResponse,
+  MealDeleteResponse,
   MealDistributionResponse,
+  MealLogCreate,
+  MealLogRead,
   MealPlanDay,
   MealSlotId,
   MenuPolishResponse,
   ProfileRead,
   ProfileUpdateRequest,
   RecognitionResponse,
+  SuggestedMeal,
   TelemetryEntry,
+  TodayMealsResponse,
   TokenResponse,
   UserDietContext,
   UserRead,
@@ -241,6 +247,25 @@ export const api = {
   scanCode: (code: string) =>
     rawRequest<BarcodeScanResponse>('POST', '/nutrition/scan-code', { code }),
 
+  createMealLog: (payload: MealLogCreate) =>
+    rawRequest<MealLogRead>('POST', '/nutrition/meals', payload),
+
+  getTodayMeals: () =>
+    rawRequest<TodayMealsResponse>('GET', '/nutrition/meals/today'),
+
+  deleteMealLog: (mealId: number) =>
+    rawRequest<MealDeleteResponse>('DELETE', `/nutrition/meals/${mealId}`),
+
+  searchFoods: (query: string, limit = 10) => {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    return rawRequest<FoodSearchResponse>(
+      'GET',
+      `/nutrition/search?${params.toString()}`,
+      undefined,
+      false
+    );
+  },
+
   sendChatMessage: (payload: {
     message: string;
     user_context?: UserDietContext;
@@ -284,7 +309,7 @@ export const api = {
     const decoder = new TextDecoder();
     let buffer = '';
     let accumulated = '';
-    let finalMeta: Partial<ChatResponse> = {};
+    let finalMeta: Partial<ChatResponse> & { suggested_meal?: SuggestedMeal | null } = {};
 
     while (true) {
       const { value, done } = await reader.read();
@@ -306,6 +331,8 @@ export const api = {
           }
           if (evt.session_id) finalMeta.session_id = evt.session_id;
           if (evt.model) finalMeta.model = evt.model;
+          if (evt.suggestedMeal !== undefined) finalMeta.suggestedMeal = evt.suggestedMeal;
+          if (evt.suggested_meal !== undefined) finalMeta.suggested_meal = evt.suggested_meal;
           if (evt.done) {
             finalMeta = { ...finalMeta, ...evt };
           }
@@ -317,6 +344,12 @@ export const api = {
         }
       }
     }
+
+    const finalContent =
+      typeof finalMeta.content === 'string' && finalMeta.content.trim()
+        ? finalMeta.content.trim()
+        : accumulated.trim();
+    const suggestedMeal = finalMeta.suggestedMeal ?? finalMeta.suggested_meal ?? null;
 
     const durationMs = Math.round(performance.now() - started);
     telemetryListener?.({
@@ -330,17 +363,18 @@ export const api = {
       serverProcessMs: res.headers.get('X-Process-Time-Ms'),
       requestId: res.headers.get('X-Request-ID'),
       requestBody: sanitizeTelemetryBody(payload),
-      responseBody: { ...finalMeta, content_length: accumulated.length },
+      responseBody: { ...finalMeta, content_length: finalContent.length },
     });
 
     return {
       id: finalMeta.id ?? `assistant-${Date.now()}`,
       sender: 'assistant',
-      content: accumulated.trim(),
+      content: finalContent,
       timestamp: finalMeta.timestamp ?? new Date().toISOString(),
       session_id: finalMeta.session_id ?? payload.session_id ?? '',
       safety_flag_triggered: Boolean(finalMeta.safety_flag_triggered),
       isMedicalWarning: Boolean(finalMeta.isMedicalWarning || finalMeta.safety_flag_triggered),
+      suggestedMeal,
       model: finalMeta.model ?? 'local-llm',
       ai_available: finalMeta.ai_available ?? true,
     };

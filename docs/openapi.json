@@ -560,6 +560,189 @@
         }
       }
     },
+    "/api/v1/nutrition/search": {
+      "get": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Search Foods Endpoint",
+        "description": "Searches the local Turkish foods catalog first (Turkish-normalized matching),\nand supplements with cached Open Food Facts results when fewer than `limit` matches exist.",
+        "operationId": "search_foods_endpoint_api_v1_nutrition_search_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "description": "Turkish or packaged food search query",
+              "default": "",
+              "title": "Q"
+            },
+            "description": "Turkish or packaged food search query"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "description": "Maximum number of results to return",
+              "default": 10,
+              "title": "Limit"
+            },
+            "description": "Maximum number of results to return"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoodSearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nutrition/meals": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Create Meal Log",
+        "description": "Persists a logged meal (`MealLog` + `MealFoodItem`(s)) in PostgreSQL for the authenticated user.",
+        "operationId": "create_meal_log_api_v1_nutrition_meals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MealLogCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MealLogRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/nutrition/meals/today": {
+      "get": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Get Today Meals",
+        "description": "Returns today's UTC meal logs for the authenticated user (newest first) along with daily macro totals.",
+        "operationId": "get_today_meals_api_v1_nutrition_meals_today_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayMealsResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/nutrition/meals/{meal_id}": {
+      "delete": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Delete Meal Log",
+        "description": "Deletes a meal log owned by the authenticated user. Returns 404 if not found or owned by another user.",
+        "operationId": "delete_meal_log_api_v1_nutrition_meals__meal_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "meal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Meal Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MealDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/message": {
       "post": {
         "tags": [
@@ -1960,6 +2143,20 @@
               }
             ],
             "title": "Allergens"
+          },
+          "ingredients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/IngredientEstimate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ingredients"
           }
         },
         "type": "object",
@@ -1971,6 +2168,92 @@
           "nutrition"
         ],
         "title": "FoodItemDetection"
+      },
+      "FoodSearchItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "default_grams": {
+            "type": "number",
+            "title": "Default Grams"
+          },
+          "calories_per_100g": {
+            "type": "number",
+            "title": "Calories Per 100G"
+          },
+          "protein_per_100g": {
+            "type": "number",
+            "title": "Protein Per 100G"
+          },
+          "carbs_per_100g": {
+            "type": "number",
+            "title": "Carbs Per 100G"
+          },
+          "fat_per_100g": {
+            "type": "number",
+            "title": "Fat Per 100G"
+          },
+          "fiber_per_100g": {
+            "type": "number",
+            "title": "Fiber Per 100G",
+            "default": 0.0
+          },
+          "allergens": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allergens"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "default_grams",
+          "calories_per_100g",
+          "protein_per_100g",
+          "carbs_per_100g",
+          "fat_per_100g",
+          "source"
+        ],
+        "title": "FoodSearchItem"
+      },
+      "FoodSearchResponse": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FoodSearchItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query",
+          "items"
+        ],
+        "title": "FoodSearchResponse"
       },
       "FoodsCatalogResponse": {
         "properties": {
@@ -2025,6 +2308,35 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "IngredientEstimate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "grams": {
+            "type": "number",
+            "title": "Grams"
+          },
+          "calories": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calories"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "grams"
+        ],
+        "title": "IngredientEstimate"
+      },
       "LoginRequest": {
         "properties": {
           "username_or_email": {
@@ -2046,6 +2358,24 @@
           "password"
         ],
         "title": "LoginRequest"
+      },
+      "MealDeleteResponse": {
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted",
+            "default": true
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "MealDeleteResponse"
       },
       "MealDistributionRequest": {
         "properties": {
@@ -2165,6 +2495,194 @@
           "fat"
         ],
         "title": "MealDistributionTotals"
+      },
+      "MealFoodItemCreate": {
+        "properties": {
+          "food_name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Food Name"
+          },
+          "portion_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Portion Grams",
+            "default": 100.0
+          },
+          "confidence_score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence Score",
+            "default": 1.0
+          },
+          "calories": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Calories",
+            "default": 0.0
+          },
+          "protein_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Protein Grams",
+            "default": 0.0
+          },
+          "carbs_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Carbs Grams",
+            "default": 0.0
+          },
+          "fat_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fat Grams",
+            "default": 0.0
+          },
+          "fiber_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fiber Grams",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "food_name"
+        ],
+        "title": "MealFoodItemCreate"
+      },
+      "MealLogCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "meal_type": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Meal Type",
+            "default": "general"
+          },
+          "portion_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Portion Grams",
+            "default": 100.0
+          },
+          "calories": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Calories"
+          },
+          "protein_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Protein Grams"
+          },
+          "carbs_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Carbs Grams"
+          },
+          "fat_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fat Grams"
+          },
+          "fiber_grams": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fiber Grams",
+            "default": 0.0
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MealFoodItemCreate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "calories",
+          "protein_grams",
+          "carbs_grams",
+          "fat_grams"
+        ],
+        "title": "MealLogCreate"
+      },
+      "MealLogRead": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "meal_type": {
+            "type": "string",
+            "title": "Meal Type"
+          },
+          "portion_grams": {
+            "type": "number",
+            "title": "Portion Grams"
+          },
+          "total_calories": {
+            "type": "number",
+            "title": "Total Calories"
+          },
+          "total_protein_g": {
+            "type": "number",
+            "title": "Total Protein G"
+          },
+          "total_carbs_g": {
+            "type": "number",
+            "title": "Total Carbs G"
+          },
+          "total_fat_g": {
+            "type": "number",
+            "title": "Total Fat G"
+          },
+          "total_fiber_g": {
+            "type": "number",
+            "title": "Total Fiber G"
+          },
+          "logged_at": {
+            "type": "string",
+            "title": "Logged At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "meal_type",
+          "portion_grams",
+          "total_calories",
+          "total_protein_g",
+          "total_carbs_g",
+          "total_fat_g",
+          "total_fiber_g",
+          "logged_at"
+        ],
+        "title": "MealLogRead"
       },
       "MealPlanDay": {
         "properties": {
@@ -2902,6 +3420,17 @@
             "type": "string",
             "title": "Timestamp"
           },
+          "plateName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platename"
+          },
           "detectedFoods": {
             "items": {
               "$ref": "#/components/schemas/FoodItemDetection"
@@ -3052,6 +3581,31 @@
         ],
         "title": "SuggestedMeal",
         "description": "Optional structured meal suggestion the AI service may return (mobile: SuggestedMealAction)."
+      },
+      "TodayMealsResponse": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "title": "Date"
+          },
+          "meals": {
+            "items": {
+              "$ref": "#/components/schemas/MealLogRead"
+            },
+            "type": "array",
+            "title": "Meals"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/NutritionalInfo"
+          }
+        },
+        "type": "object",
+        "required": [
+          "date",
+          "meals",
+          "totals"
+        ],
+        "title": "TodayMealsResponse"
       },
       "TokenResponse": {
         "properties": {

@@ -1,16 +1,17 @@
 import base64
 import binascii
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_optional_user
+from app.api.deps import get_current_user, get_optional_user
 from app.core.config import settings
 from app.core.middleware import get_request_id
 from app.models.database import get_db
+from app.models.nutrition import MealFoodItem, MealLog
 from app.models.user import User
 from app.schemas.nutrition import (
     BMRCalculationRequest,
@@ -20,13 +21,20 @@ from app.schemas.nutrition import (
     ExchangeCalculationRequest,
     ExchangeCalculationResponse,
     FoodItemDetection,
+    FoodSearchItem,
+    FoodSearchResponse,
     FoodsCatalogResponse,
+    IngredientEstimate,
+    MealDeleteResponse,
     MealDistributionRequest,
     MealDistributionResponse,
+    MealLogCreate,
+    MealLogRead,
     MealPlanDay,
     NutritionalInfo,
     PhotoAnalysisRequest,
     RecognitionResponse,
+    TodayMealsResponse,
 )
 from app.services import ai_client, barcode_service
 from app.services.exchanges import (
@@ -49,11 +57,35 @@ PHOTO_DISCLAIMER = "Yapay zekâ modeli besin ve porsiyon tahmini sunmaktadır. T
 
 # Returned only when the AI service is down AND AI_MOCK_FALLBACK=true (development).
 DEMO_DETECTION: Dict[str, Any] = {
+    "plate_name": "Izgara Tavuk & Kinoa Tabağı",
     "detected_items": [
-        {"food_name": "Izgara Tavuk Göğsü", "estimated_grams": 180, "confidence": 0.94,
-         "calories": 297, "protein": 55.8, "carbs": 0.0, "fat": 6.5},
-        {"food_name": "Kinoa & Akdeniz Salatası", "estimated_grams": 150, "confidence": 0.88,
-         "calories": 185, "protein": 5.2, "carbs": 28.4, "fat": 6.1},
+        {
+            "food_name": "Izgara Tavuk Göğsü",
+            "estimated_grams": 180,
+            "confidence": 0.94,
+            "calories": 297,
+            "protein": 55.8,
+            "carbs": 0.0,
+            "fat": 6.5,
+            "ingredients": [
+                {"name": "Tavuk Göğsü", "grams": 170, "calories": 272},
+                {"name": "Zeytinyağı & Baharat", "grams": 10, "calories": 25},
+            ],
+        },
+        {
+            "food_name": "Kinoa & Akdeniz Salatası",
+            "estimated_grams": 150,
+            "confidence": 0.88,
+            "calories": 185,
+            "protein": 5.2,
+            "carbs": 28.4,
+            "fat": 6.1,
+            "ingredients": [
+                {"name": "Haşlanmış Kinoa", "grams": 80, "calories": 96},
+                {"name": "Domates & Salatalık", "grams": 55, "calories": 10},
+                {"name": "Zeytinyağı & Limon Sosu", "grams": 15, "calories": 79},
+            ],
+        },
     ],
 }
 
@@ -71,6 +103,25 @@ def _num(item: Dict[str, Any], *keys: str) -> float:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
     return 0.0
+
+
+def _map_ingredients(raw: Any) -> Optional[List[IngredientEstimate]]:
+    if not isinstance(raw, list):
+        return None
+    mapped: List[IngredientEstimate] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        ing_name = entry.get("name") or entry.get("ingredient_name")
+        if not isinstance(ing_name, str) or not ing_name.strip():
+            continue
+        grams = round(_num(entry, "grams", "estimated_grams"), 1)
+        raw_kcal = entry.get("calories")
+        kcal: Optional[float] = None
+        if isinstance(raw_kcal, (int, float)) and not isinstance(raw_kcal, bool):
+            kcal = round(float(raw_kcal), 1)
+        mapped.append(IngredientEstimate(name=ing_name.strip(), grams=grams, calories=kcal))
+    return mapped or None
 
 
 def map_detection_to_response(data: Dict[str, Any], disclaimer: str = PHOTO_DISCLAIMER) -> RecognitionResponse:
@@ -97,8 +148,12 @@ def map_detection_to_response(data: Dict[str, Any], disclaimer: str = PHOTO_DISC
                     fiberGrams=round(_num(item, "fiber", "fiber_g"), 1),
                 ),
                 allergens=[str(a) for a in allergens] if isinstance(allergens, list) else None,
+                ingredients=_map_ingredients(item.get("ingredients")),
             )
         )
+
+    raw_plate = data.get("plate_name") or data.get("plateName")
+    plate_name = raw_plate.strip() if isinstance(raw_plate, str) and raw_plate.strip() else None
 
     # Totals are always recomputed here so they can never disagree with the items.
     total = NutritionalInfo(
@@ -110,6 +165,7 @@ def map_detection_to_response(data: Dict[str, Any], disclaimer: str = PHOTO_DISC
     )
     return RecognitionResponse(
         timestamp=datetime.now(timezone.utc).isoformat(),
+        plateName=plate_name,
         detectedFoods=foods,
         totalNutrition=total,
         disclaimer=disclaimer,
@@ -306,3 +362,163 @@ async def scan_barcode_or_qr(payload: BarcodeScanRequest):
     except barcode_service.BarcodeNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     return _format_barcode_response(result)
+
+
+@router.get("/search", response_model=FoodSearchResponse, tags=["Nutrition"])
+async def search_foods_endpoint(
+    q: str = Query(default="", max_length=120, description="Turkish or packaged food search query"),
+    limit: int = Query(default=10, ge=1, le=50, description="Maximum number of results to return"),
+):
+    """
+    Searches the local Turkish foods catalog first (Turkish-normalized matching),
+    and supplements with cached Open Food Facts results when fewer than `limit` matches exist.
+    """
+    items = await barcode_service.search_foods(q, limit=limit)
+    return FoodSearchResponse(
+        query=q.strip(),
+        items=[FoodSearchItem(**item) for item in items],
+    )
+
+
+def _meal_log_to_read(meal: MealLog, explicit_name: Optional[str] = None) -> MealLogRead:
+    items = meal.detected_items or []
+    if explicit_name and explicit_name.strip():
+        name = explicit_name.strip()
+    elif len(items) == 1:
+        name = items[0].food_name
+    elif len(items) > 1:
+        name = ", ".join(it.food_name for it in items)
+    else:
+        name = meal.meal_type.capitalize()
+
+    portion_grams = round(sum(float(it.portion_grams) for it in items), 1) if items else 0.0
+    logged_at = meal.logged_at
+    if logged_at.tzinfo is None:
+        logged_at = logged_at.replace(tzinfo=timezone.utc)
+
+    return MealLogRead(
+        id=meal.id,
+        name=name,
+        meal_type=meal.meal_type,
+        portion_grams=portion_grams,
+        total_calories=round(float(meal.total_calories), 1),
+        total_protein_g=round(float(meal.total_protein_g), 1),
+        total_carbs_g=round(float(meal.total_carbs_g), 1),
+        total_fat_g=round(float(meal.total_fat_g), 1),
+        total_fiber_g=round(float(meal.total_fiber_g), 1),
+        logged_at=logged_at.isoformat(),
+    )
+
+
+@router.post("/meals", response_model=MealLogRead, status_code=status.HTTP_201_CREATED, tags=["Nutrition"])
+def create_meal_log(
+    payload: MealLogCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Persists a logged meal (`MealLog` + `MealFoodItem`(s)) in PostgreSQL for the authenticated user.
+    """
+    meal = MealLog(
+        user_id=current_user.id,
+        meal_type=payload.meal_type.strip(),
+        total_calories=round(float(payload.calories), 1),
+        total_protein_g=round(float(payload.protein_grams), 1),
+        total_carbs_g=round(float(payload.carbs_grams), 1),
+        total_fat_g=round(float(payload.fat_grams), 1),
+        total_fiber_g=round(float(payload.fiber_grams), 1),
+    )
+
+    if payload.items:
+        for item in payload.items:
+            meal.detected_items.append(
+                MealFoodItem(
+                    food_name=item.food_name.strip()[:120],
+                    portion_grams=round(float(item.portion_grams), 1),
+                    confidence_score=round(float(item.confidence_score), 3),
+                    calories=round(float(item.calories), 1),
+                    protein_grams=round(float(item.protein_grams), 1),
+                    carbs_grams=round(float(item.carbs_grams), 1),
+                    fat_grams=round(float(item.fat_grams), 1),
+                    fiber_grams=round(float(item.fiber_grams), 1),
+                )
+            )
+    else:
+        meal.detected_items.append(
+            MealFoodItem(
+                food_name=payload.name.strip()[:120],
+                portion_grams=round(float(payload.portion_grams), 1),
+                confidence_score=1.0,
+                calories=round(float(payload.calories), 1),
+                protein_grams=round(float(payload.protein_grams), 1),
+                carbs_grams=round(float(payload.carbs_grams), 1),
+                fat_grams=round(float(payload.fat_grams), 1),
+                fiber_grams=round(float(payload.fiber_grams), 1),
+            )
+        )
+
+    db.add(meal)
+    db.commit()
+    db.refresh(meal)
+    return _meal_log_to_read(meal, explicit_name=payload.name)
+
+
+@router.get("/meals/today", response_model=TodayMealsResponse, tags=["Nutrition"])
+def get_today_meals(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Returns today's UTC meal logs for the authenticated user (newest first) along with daily macro totals.
+    """
+    now_utc = datetime.now(timezone.utc)
+    day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+
+    logs = (
+        db.query(MealLog)
+        .options(joinedload(MealLog.detected_items))
+        .filter(
+            MealLog.user_id == current_user.id,
+            MealLog.logged_at >= day_start,
+            MealLog.logged_at < day_end,
+        )
+        .order_by(MealLog.logged_at.desc(), MealLog.id.desc())
+        .all()
+    )
+
+    meals = [_meal_log_to_read(m) for m in logs]
+    totals = NutritionalInfo(
+        calories=round(sum(m.total_calories for m in meals), 1),
+        proteinGrams=round(sum(m.total_protein_g for m in meals), 1),
+        carbsGrams=round(sum(m.total_carbs_g for m in meals), 1),
+        fatGrams=round(sum(m.total_fat_g for m in meals), 1),
+        fiberGrams=round(sum(m.total_fiber_g for m in meals), 1),
+    )
+    return TodayMealsResponse(
+        date=day_start.date().isoformat(),
+        meals=meals,
+        totals=totals,
+    )
+
+
+@router.delete("/meals/{meal_id}", response_model=MealDeleteResponse, tags=["Nutrition"])
+def delete_meal_log(
+    meal_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Deletes a meal log owned by the authenticated user. Returns 404 if not found or owned by another user.
+    """
+    meal = (
+        db.query(MealLog)
+        .filter(MealLog.id == meal_id, MealLog.user_id == current_user.id)
+        .first()
+    )
+    if meal is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meal log not found")
+
+    db.delete(meal)
+    db.commit()
+    return MealDeleteResponse(deleted=True, id=meal_id)
