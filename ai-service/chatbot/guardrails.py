@@ -1,7 +1,8 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from llm_client import (
     chat_completion_async,
+    chat_completion_stream_async,
     get_base_api_url,
     get_configured_chat_model,
 )
@@ -49,3 +50,24 @@ class DietaryChatbotService:
             "safety_flag": False,
             "suggested_meal": None,
         }
+
+    async def stream_response(
+        self,
+        messages: List[Dict[str, str]],
+        system_prompt: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> AsyncIterator[Tuple[str, str]]:
+        sistem = system_prompt or DIETARY_SYSTEM_INSTRUCTION
+        tum_mesajlar = [{"role": "system", "content": sistem}] + messages
+
+        opts = options or {}
+        temperature = float(opts.get("temperature", 0.4))
+        max_tokens = int(opts.get("max_tokens") or 512)
+
+        async for delta, used_model in chat_completion_stream_async(
+            tum_mesajlar,
+            model=self.model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        ):
+            yield delta, used_model

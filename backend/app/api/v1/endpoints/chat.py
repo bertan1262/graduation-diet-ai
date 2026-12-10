@@ -1,8 +1,10 @@
+import json
 import logging
 import time
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from app.api.deps import UserSnapshot, get_optional_user_snapshot
@@ -214,6 +216,114 @@ async def send_chat_message(
         suggestedMeal=suggested_meal,
         model=model_name,
         ai_available=ai_available,
+    )
+
+
+@router.post("/stream")
+async def stream_chat_message(
+    payload: ChatRequest,
+    request: Request,
+    user: Optional[UserSnapshot] = Depends(get_optional_user_snapshot),
+    store: ChatHistoryStore = Depends(get_chat_store),
+):
+    """
+    Server-Sent Events (SSE) streaming version of `POST /api/v1/chat/message`.
+    Emits `data: {"delta": "...", "session_id": "...", "model": "..."}\\n\\n` as LM Studio/Ollama
+    generates tokens, saves the completed turn to MongoDB, and finishes with
+    `data: {"done": true, "id": "...", "session_id": "...", "safety_flag_triggered": ...}\\n\\n`.
+    """
+    started = time.perf_counter()
+    request_id = get_request_id(request)
+    user_id = user.user_id if user is not None else None
+    profile = user.profile if user is not None else None
+    diet_dict = payload.user_context.model_dump(exclude_none=True) if payload.user_context else None
+
+    session_id = await _resolve_session_id(payload.session_id, user, store)
+    verdict = evaluate_message(payload.message)
+
+    async def sse_generator():
+        # 1. Hard medical guardrail block -> emit immediately without calling AI service
+        if verdict.blocked:
+            saved = await store.save_turn(
+                NewChatTurn(
+                    session_id=session_id,
+                    user_id=user_id,
+                    user_message=payload.message,
+                    assistant_response=MEDICAL_REFUSAL_MESSAGE,
+                    safety_flag_triggered=True,
+                    triggered_keywords=verdict.matched_keywords,
+                    user_context_snapshot=diet_dict,
+                    model_name="guardrail",
+                    latency_ms=round((time.perf_counter() - started) * 1000, 1),
+                )
+            )
+            yield f"data: {json.dumps({'delta': MEDICAL_REFUSAL_MESSAGE, 'session_id': session_id, 'model': 'guardrail'}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'done': True, 'id': saved.id, 'session_id': session_id, 'timestamp': saved.created_at.isoformat(), 'safety_flag_triggered': True, 'isMedicalWarning': True, 'model': 'guardrail', 'ai_available': True}, ensure_ascii=False)}\n\n"
+            return
+
+        history: List[ChatTurn] = await store.get_recent_turns(
+            session_id=session_id,
+            user_id=user_id,
+            limit=settings.CHAT_HISTORY_LIMIT,
+        )
+        ai_payload = build_chat_payload(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=user_id,
+            message=payload.message,
+            history=history,
+            profile=profile,
+            diet_today=diet_dict,
+            verdict=verdict,
+        )
+
+        chunks: List[str] = []
+        model_name = "local-llm"
+        ai_available = True
+
+        try:
+            async for delta, used_model in ai_client.stream_chat_completion(ai_payload):
+                chunks.append(delta)
+                model_name = used_model
+                yield f"data: {json.dumps({'delta': delta, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
+        except ai_client.AIServiceError as exc:
+            logger.warning("AI chat stream failed [%s]: %s", request_id, exc)
+            if not chunks:
+                if not settings.AI_MOCK_FALLBACK:
+                    yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
+                    return
+                fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
+                chunks.append(fallback)
+                model_name = "offline-fallback"
+                ai_available = False
+                yield f"data: {json.dumps({'delta': fallback, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+
+        full_text = "".join(chunks).strip()
+        if not full_text:
+            full_text = _offline_fallback_reply(payload.message, payload.user_context, profile)
+            model_name = "offline-fallback"
+            ai_available = False
+            yield f"data: {json.dumps({'delta': full_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+
+        saved = await store.save_turn(
+            NewChatTurn(
+                session_id=session_id,
+                user_id=user_id,
+                user_message=payload.message,
+                assistant_response=full_text,
+                safety_flag_triggered=verdict.flagged,
+                triggered_keywords=verdict.matched_keywords,
+                user_context_snapshot=diet_dict,
+                model_name=model_name,
+                latency_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+        )
+        yield f"data: {json.dumps({'done': True, 'id': saved.id, 'session_id': session_id, 'timestamp': saved.created_at.isoformat(), 'safety_flag_triggered': verdict.flagged, 'isMedicalWarning': verdict.flagged, 'model': model_name, 'ai_available': ai_available}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        sse_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

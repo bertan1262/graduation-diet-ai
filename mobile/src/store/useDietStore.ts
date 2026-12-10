@@ -78,6 +78,7 @@ interface DietStoreState {
   startFreshUserSession: () => void;
   checkAndRollOverDay: () => void;
   addChatMessage: (message: ChatMessage) => void;
+  updateChatMessage: (id: string, patch: Partial<ChatMessage>) => void;
   clearChatMessages: () => void;
   setCustomWeekPlan: (plan: DayPlan[]) => void;
   updateDayMeal: (dayIndex: number, mealType: MealType, meal: MealRecipe) => void;
@@ -246,6 +247,13 @@ export const useDietStore = create<DietStoreState>()(
       addChatMessage: (message) =>
         set((state) => ({
           chatMessages: [...state.chatMessages, message],
+        })),
+
+      updateChatMessage: (id, patch) =>
+        set((state) => ({
+          chatMessages: state.chatMessages.map((msg) =>
+            msg.id === id ? { ...msg, ...patch } : msg
+          ),
         })),
 
       clearChatMessages: () =>

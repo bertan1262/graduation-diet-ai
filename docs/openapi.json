@@ -522,6 +522,51 @@
         ]
       }
     },
+    "/api/v1/chat/stream": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Stream Chat Message",
+        "description": "Server-Sent Events (SSE) streaming version of `POST /api/v1/chat/message`.\nEmits `data: {\"delta\": \"...\", \"session_id\": \"...\", \"model\": \"...\"}\\n\\n` as LM Studio/Ollama\ngenerates tokens, saves the completed turn to MongoDB, and finishes with\n`data: {\"done\": true, \"id\": \"...\", \"session_id\": \"...\", \"safety_flag_triggered\": ...}\\n\\n`.",
+        "operationId": "stream_chat_message_api_v1_chat_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/chat/history": {
       "get": {
         "tags": [

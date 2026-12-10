@@ -6,7 +6,8 @@ import {
   FlatList,
   TextInput,
   TouchableOpacity,
-  KeyboardAvoidingView,
+  Keyboard,
+  LayoutAnimation,
   Platform,
   Alert,
 } from 'react-native';
@@ -31,6 +32,7 @@ export const ChatScreen: React.FC = () => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const messages = useDietStore((state) => state.chatMessages);
   const addChatMessage = useDietStore((state) => state.addChatMessage);
+  const updateChatMessage = useDietStore((state) => state.updateChatMessage);
   const clearChatMessages = useDietStore((state) => state.clearChatMessages);
   const getDailySummary = useDietStore((state) => state.getDailySummary);
   const useMockData = useDietStore((state) => state.useMockData);
@@ -40,8 +42,47 @@ export const ChatScreen: React.FC = () => {
 
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [keyboardPadding, setKeyboardPadding] = useState(0);
 
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
+  const containerRef = useRef<React.ComponentRef<typeof View>>(null);
+
+  // Exact iOS keyboard height compensation (includes QuickType 3-word predictive bar & emoji bar)
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+
+    const updateOverlap = (screenY: number, duration = 220) => {
+      containerRef.current?.measureInWindow((_x: number, y: number, _w: number, height: number) => {
+        const containerBottomY = y + height;
+        const overlap = Math.max(0, Math.ceil(containerBottomY - screenY));
+        LayoutAnimation.configureNext({
+          duration: Math.max(duration, 150),
+          update: { type: LayoutAnimation.Types.keyboard },
+        });
+        setKeyboardPadding(overlap);
+      });
+    };
+
+    const showSub = Keyboard.addListener('keyboardWillShow', (e) => {
+      updateOverlap(e.endCoordinates.screenY, e.duration);
+    });
+    const frameSub = Keyboard.addListener('keyboardWillChangeFrame', (e) => {
+      updateOverlap(e.endCoordinates.screenY, e.duration);
+    });
+    const hideSub = Keyboard.addListener('keyboardWillHide', (e) => {
+      LayoutAnimation.configureNext({
+        duration: Math.max(e.duration || 200, 150),
+        update: { type: LayoutAnimation.Types.keyboard },
+      });
+      setKeyboardPadding(0);
+    });
+
+    return () => {
+      showSub.remove();
+      frameSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -138,26 +179,57 @@ export const ChatScreen: React.FC = () => {
         setIsTyping(false);
       }, 700);
     } else {
-      // Live backend integration with metadata payload and graceful offline fallback
+      // Live backend streaming integration (updates bubble token-by-token as LM Studio generates)
+      const streamMsgId = `assistant-${Date.now()}`;
+      let bubbleCreated = false;
+
       apiService
-        .sendChatMessage(trimmed, clientContext)
+        .streamChatMessage(trimmed, clientContext, (accumulatedText) => {
+          if (!bubbleCreated) {
+            bubbleCreated = true;
+            addChatMessage({
+              id: streamMsgId,
+              sender: 'assistant',
+              content: accumulatedText,
+              timestamp: getTimeString(),
+            });
+          } else {
+            updateChatMessage(streamMsgId, { content: accumulatedText });
+          }
+        })
         .then((liveMessage) => {
-          addChatMessage({
-            ...liveMessage,
-            isMedicalWarning: Boolean(
-              liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
-            ),
-            timestamp: getTimeString(),
-          });
+          const isWarning = Boolean(
+            liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
+          );
+          if (!bubbleCreated) {
+            addChatMessage({
+              ...liveMessage,
+              isMedicalWarning: isWarning,
+              safety_flag_triggered: isWarning,
+              timestamp: getTimeString(),
+            });
+          } else {
+            updateChatMessage(streamMsgId, {
+              content: liveMessage.content,
+              isMedicalWarning: isWarning,
+              safety_flag_triggered: isWarning,
+              timestamp: getTimeString(),
+            });
+          }
         })
         .catch(() => {
-          addChatMessage({
-            id: `assistant-${Date.now()}`,
-            sender: 'assistant',
-            content:
-              '⚠️ Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.',
-            timestamp: getTimeString(),
-          });
+          const errorText =
+            '⚠️ Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.';
+          if (!bubbleCreated) {
+            addChatMessage({
+              id: streamMsgId,
+              sender: 'assistant',
+              content: errorText,
+              timestamp: getTimeString(),
+            });
+          } else {
+            updateChatMessage(streamMsgId, { content: errorText });
+          }
         })
         .finally(() => {
           setIsTyping(false);
@@ -166,10 +238,10 @@ export const ChatScreen: React.FC = () => {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screenContainer}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
+    <View
+      ref={containerRef}
+      collapsable={false}
+      style={[styles.screenContainer, keyboardPadding > 0 && { paddingBottom: keyboardPadding }]}
     >
       {/* 1. Header Bar with Clear Chat Action */}
       <View style={styles.topHeader}>
@@ -218,11 +290,13 @@ export const ChatScreen: React.FC = () => {
         ListFooterComponent={isTyping ? <TypingIndicator /> : undefined}
       />
 
-      {/* 4. Interactive Quick Prompt Suggestion Chips (Time-of-day aware) */}
-      <QuickPromptChips
-        onSelectPrompt={(promptText) => handleSendMessage(promptText)}
-        disabled={isTyping}
-      />
+      {/* 4. Interactive Quick Prompt Suggestion Chips (hidden while typing so keyboard & input have full space) */}
+      {keyboardPadding === 0 && (
+        <QuickPromptChips
+          onSelectPrompt={(promptText) => handleSendMessage(promptText)}
+          disabled={isTyping}
+        />
+      )}
 
       {/* 5. Interactive Input Bar */}
       <View style={styles.inputContainer}>
@@ -248,7 +322,7 @@ export const ChatScreen: React.FC = () => {
           <Text style={styles.sendButtonIcon}>⬆️</Text>
         </TouchableOpacity>
       </View>
-    </KeyboardAvoidingView>
+    </View>
   );
 };
 
