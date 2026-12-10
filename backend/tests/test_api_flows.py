@@ -403,3 +403,62 @@ def test_chat_stream_sse_and_guardrail(client: TestClient, monkeypatch: pytest.M
     assert blocked.status_code == 200
     assert '"safety_flag_triggered": true' in blocked.text
     assert '"model": "guardrail"' in blocked.text
+
+
+def test_barcode_and_qr_scanner_endpoints(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.services import barcode_service
+
+    # 1. GET /nutrition/barcode/{code} with Turkish packaged food
+    r1 = client.get("/api/v1/nutrition/barcode/8690637012345")
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["source"] == "turkish_catalog"
+    assert b1["detection"]["nutrition"]["calories"] == 198.0
+    assert "lactose" in (b1["detection"]["allergens"] or [])
+
+    # 2. POST /nutrition/scan-code with GS1 Digital Link QR URL
+    r2 = client.post(
+        "/api/v1/nutrition/scan-code",
+        json={"code": "https://id.gs1.org/01/08690526012345?batch=42"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["resolved_code"] == "8690526012345"
+    assert "Pınar" in r2.json()["detection"]["foodName"]
+
+    # 3. POST /nutrition/scan-code with structured JSON QR payload
+    r3 = client.post(
+        "/api/v1/nutrition/scan-code",
+        json={"code": '{"name": "Ev Yapımı Protein Bar", "calories": 210, "protein": 18, "carbs": 20, "fat": 6, "grams": 55}'},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["source"] == "qr_json"
+    assert r3.json()["detection"]["foodName"] == "Ev Yapımı Protein Bar"
+    assert r3.json()["detection"]["nutrition"]["proteinGrams"] == 18.0
+
+    # 4. Live OpenFoodFacts fallback mocked + 404 for unknown code
+    async def fake_off(barcode: str):
+        if barcode == "3017620422003":
+            return {
+                "barcode": barcode,
+                "resolved_code": barcode,
+                "source": "openfoodfacts",
+                "image_url": None,
+                "food_name": "Ferrero Nutella",
+                "portion_grams": 15.0,
+                "calories": 80.0,
+                "protein": 0.9,
+                "carbs": 8.6,
+                "fat": 4.6,
+                "fiber": 0.5,
+                "allergens": ["nuts", "lactose"],
+            }
+        return None
+
+    monkeypatch.setattr(barcode_service, "fetch_openfoodfacts_product", fake_off)
+    r4 = client.post("/api/v1/nutrition/scan-code", json={"code": "3017620422003"})
+    assert r4.status_code == 200
+    assert r4.json()["source"] == "openfoodfacts"
+    assert r4.json()["detection"]["foodName"] == "Ferrero Nutella"
+
+    r5 = client.post("/api/v1/nutrition/scan-code", json={"code": "9999999999999"})
+    assert r5.status_code == 404

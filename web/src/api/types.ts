@@ -251,6 +251,15 @@ export interface RecognitionResponse {
   disclaimer: string;
 }
 
+export interface BarcodeScanResponse {
+  barcode: string;
+  resolved_code: string;
+  source: string;
+  imageUrl?: string | null;
+  detection: FoodItemDetection;
+  disclaimer: string;
+}
+
 export interface UserDietContext {
   targetCalories: number;
   consumedCalories: number;

@@ -15,6 +15,8 @@ from app.models.user import User
 from app.schemas.nutrition import (
     BMRCalculationRequest,
     BMRCalculationResponse,
+    BarcodeScanRequest,
+    BarcodeScanResponse,
     ExchangeCalculationRequest,
     ExchangeCalculationResponse,
     FoodItemDetection,
@@ -26,7 +28,7 @@ from app.schemas.nutrition import (
     PhotoAnalysisRequest,
     RecognitionResponse,
 )
-from app.services import ai_client
+from app.services import ai_client, barcode_service
 from app.services.exchanges import (
     CALORIE_PRESETS,
     CLINICAL_RISK_DESCRIPTORS,
@@ -255,3 +257,52 @@ def get_meal_plan(current_user: Optional[User] = Depends(get_optional_user)):
     if current_user is not None and current_user.profile is not None:
         target = current_user.profile.target_calories
     return build_weekly_meal_plan(target)
+
+
+def _format_barcode_response(result: Dict[str, Any]) -> BarcodeScanResponse:
+    return BarcodeScanResponse(
+        barcode=result["barcode"],
+        resolved_code=result["resolved_code"],
+        source=result["source"],
+        imageUrl=result.get("image_url"),
+        detection=FoodItemDetection(
+            id=f"barcode-{result['resolved_code']}",
+            foodName=result["food_name"],
+            portionGrams=result["portion_grams"],
+            confidenceScore=0.99,
+            nutrition=NutritionalInfo(
+                calories=result["calories"],
+                proteinGrams=result["protein"],
+                carbsGrams=result["carbs"],
+                fatGrams=result["fat"],
+                fiberGrams=result.get("fiber", 0.0),
+            ),
+            allergens=result.get("allergens"),
+        ),
+        disclaimer=barcode_service.BARCODE_DISCLAIMER,
+    )
+
+
+@router.get("/barcode/{code}", response_model=BarcodeScanResponse, tags=["Nutrition"])
+async def lookup_barcode_get(code: str):
+    """
+    Looks up a product barcode (EAN-13/EAN-8/UPC) via Turkish catalog + Open Food Facts v2 with server-side caching.
+    """
+    try:
+        result = await barcode_service.lookup_barcode_or_qr(code)
+    except barcode_service.BarcodeNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    return _format_barcode_response(result)
+
+
+@router.post("/scan-code", response_model=BarcodeScanResponse, tags=["Nutrition"])
+async def scan_barcode_or_qr(payload: BarcodeScanRequest):
+    """
+    Universal Barcode & QR Code scanner endpoint.
+    Accepts numeric barcodes (EAN-13/UPC), GS1 Digital Link QR URLs, or structured JSON QR nutrition payloads.
+    """
+    try:
+        result = await barcode_service.lookup_barcode_or_qr(payload.code)
+    except barcode_service.BarcodeNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    return _format_barcode_response(result)

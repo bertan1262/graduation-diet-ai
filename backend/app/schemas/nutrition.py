@@ -327,3 +327,16 @@ class MealDistributionResponse(BaseModel):
     slots: List[MealSlotBreakdown]
     remaining_pool: Dict[str, float]
     totals: MealDistributionTotals
+
+
+class BarcodeScanRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=2048, description="Raw barcode digits or QR code payload/URL")
+
+
+class BarcodeScanResponse(BaseModel):
+    barcode: str
+    resolved_code: str
+    source: str
+    imageUrl: Optional[str] = None
+    detection: FoodItemDetection
+    disclaimer: str = "Barkod/QR besin değerleri Open Food Facts ve ürün etiket verilerine dayanmaktadır; tıbbi tavsiye değildir."

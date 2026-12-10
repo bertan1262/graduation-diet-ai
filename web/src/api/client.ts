@@ -1,6 +1,7 @@
 import type {
   BMRCalculationRequest,
   BMRCalculationResponse,
+  BarcodeScanResponse,
   ChatHistoryResponse,
   ChatResponse,
   ClinicalRisksPayload,
@@ -236,6 +237,9 @@ export const api = {
 
   analyzePhoto: (payload: { image_base64: string; meal_type?: 'breakfast' | 'lunch' | 'dinner' | 'snack' }) =>
     rawRequest<RecognitionResponse>('POST', '/nutrition/analyze-photo', payload),
+
+  scanCode: (code: string) =>
+    rawRequest<BarcodeScanResponse>('POST', '/nutrition/scan-code', { code }),
 
   sendChatMessage: (payload: {
     message: string;
