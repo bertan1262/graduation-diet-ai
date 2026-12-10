@@ -5,6 +5,20 @@ import {
   MealPlanDay,
   BMRCalculationRequest,
   BMRCalculationResponse,
+  SuggestedMealAction,
+  BackendUser,
+  AuthTokenResponse,
+  BackendProfile,
+  ProfileUpdatePayload,
+  BackendFoodSearchItem,
+  ChatHistoryResponse,
+  LoggedMealItem,
+  MealType,
+  UserProfile,
+  ActivityLevel,
+  DietaryGoal,
+  CalculationBasis,
+  IngredientEstimate,
 } from '../types';
 import { useDietStore } from '../store/useDietStore';
 import { secureStorage } from './secureStorage';
@@ -186,6 +200,7 @@ async function authorizedFetch(
 // Mock data to enable instant parallel mobile UI development & offline reliability
 const MOCK_RECOGNITION: RecognitionResponse = {
   timestamp: new Date().toISOString(),
+  plateName: 'Izgara Tavuk & Kinoa Tabağı',
   detectedFoods: [
     {
       id: 'f-1',
@@ -197,7 +212,12 @@ const MOCK_RECOGNITION: RecognitionResponse = {
         proteinGrams: 55.8,
         carbsGrams: 0.0,
         fatGrams: 6.5,
+        fiberGrams: 0.0,
       },
+      ingredients: [
+        { name: 'Tavuk göğsü', grams: 165, calories: 272 },
+        { name: 'Zeytinyağı & baharat marine', grams: 15, calories: 25 },
+      ],
     },
     {
       id: 'f-2',
@@ -209,7 +229,14 @@ const MOCK_RECOGNITION: RecognitionResponse = {
         proteinGrams: 5.2,
         carbsGrams: 28.4,
         fatGrams: 6.1,
+        fiberGrams: 4.8,
       },
+      ingredients: [
+        { name: 'Haşlanmış kinoa', grams: 80, calories: 96 },
+        { name: 'Akdeniz yeşilliği & roka', grams: 35, calories: 10 },
+        { name: 'Çeri domates & salatalık', grams: 25, calories: 8 },
+        { name: 'Zeytinyağlı nar ekşili sos', grams: 10, calories: 71 },
+      ],
     },
   ],
   totalNutrition: {
@@ -217,10 +244,149 @@ const MOCK_RECOGNITION: RecognitionResponse = {
     proteinGrams: 61.0,
     carbsGrams: 28.4,
     fatGrams: 12.6,
+    fiberGrams: 4.8,
   },
   disclaimer:
     'Porsiyon ve kalori tahminleri yapay zekâ modelince yapılmıştır; tıbbi tanı veya reçete yerine geçmez.',
 };
+
+function formatDisplayTime(rawTimestamp?: string): string {
+  if (!rawTimestamp) {
+    return new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' }).format(
+      new Date()
+    );
+  }
+  if (/^\d{2}:\d{2}$/.test(rawTimestamp)) {
+    return rawTimestamp;
+  }
+  const parsed = new Date(rawTimestamp);
+  if (!isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' }).format(parsed);
+  }
+  return rawTimestamp;
+}
+
+function normalizeMealType(raw?: string): MealType {
+  if (raw === 'breakfast' || raw === 'lunch' || raw === 'dinner' || raw === 'snack') {
+    return raw;
+  }
+  return 'lunch';
+}
+
+function normalizeIngredients(raw: unknown): IngredientEstimate[] | null {
+  if (!Array.isArray(raw)) return null;
+  const parsed: IngredientEstimate[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    const grams = Number(rec.grams ?? rec.estimated_grams ?? 0);
+    if (!name || !Number.isFinite(grams) || grams <= 0) continue;
+    const rawCal = rec.calories ?? rec.kcal;
+    const calories =
+      rawCal !== undefined && rawCal !== null && Number.isFinite(Number(rawCal))
+        ? Math.round(Number(rawCal))
+        : undefined;
+    parsed.push({ name, grams: Math.round(grams), calories });
+  }
+  return parsed.length > 0 ? parsed : null;
+}
+
+function normalizeSuggestedMeal(raw: unknown): SuggestedMealAction | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+  if (!name) return undefined;
+  const portionGrams = Number(rec.portionGrams ?? rec.portion_grams ?? 150);
+  const calories = Number(rec.calories ?? 0);
+  const proteinGrams = Number(rec.proteinGrams ?? rec.protein_grams ?? rec.protein ?? 0);
+  const carbsGrams = Number(rec.carbsGrams ?? rec.carbs_grams ?? rec.carbs ?? 0);
+  const fatGrams = Number(rec.fatGrams ?? rec.fat_grams ?? rec.fat ?? 0);
+  const rawFiber = rec.fiberGrams ?? rec.fiber_grams ?? rec.fiber;
+  const fiberGrams =
+    rawFiber !== undefined && rawFiber !== null && Number.isFinite(Number(rawFiber))
+      ? Number(rawFiber)
+      : undefined;
+
+  return {
+    name,
+    portionGrams: Number.isFinite(portionGrams) && portionGrams > 0 ? portionGrams : 150,
+    mealType: normalizeMealType(typeof rec.mealType === 'string' ? rec.mealType : String(rec.meal_type ?? 'snack')),
+    calories: Number.isFinite(calories) ? Math.round(calories) : 0,
+    proteinGrams: Number.isFinite(proteinGrams) ? Math.round(proteinGrams * 10) / 10 : 0,
+    carbsGrams: Number.isFinite(carbsGrams) ? Math.round(carbsGrams * 10) / 10 : 0,
+    fatGrams: Number.isFinite(fatGrams) ? Math.round(fatGrams * 10) / 10 : 0,
+    fiberGrams,
+  };
+}
+
+export function mapBackendProfileToUserProfile(
+  profile: BackendProfile,
+  fallbackName?: string
+): Partial<UserProfile> {
+  const validActivities: ActivityLevel[] = [
+    'sedentary',
+    'light',
+    'moderate',
+    'active',
+    'very_active',
+  ];
+  const validGoals: DietaryGoal[] = ['weight_loss', 'muscle_gain', 'maintenance'];
+  const validBasis: CalculationBasis[] = ['current', 'ideal', 'adjusted'];
+
+  const activityLevel: ActivityLevel = validActivities.includes(
+    profile.activity_level as ActivityLevel
+  )
+    ? (profile.activity_level as ActivityLevel)
+    : 'moderate';
+  const dietaryGoal: DietaryGoal = validGoals.includes(profile.goal as DietaryGoal)
+    ? (profile.goal as DietaryGoal)
+    : 'maintenance';
+  const calculationBasis: CalculationBasis = validBasis.includes(
+    profile.calculation_basis as CalculationBasis
+  )
+    ? (profile.calculation_basis as CalculationBasis)
+    : 'current';
+
+  return {
+    name: profile.full_name?.trim() || fallbackName || 'Kullanıcı',
+    gender: profile.gender === 'female' ? 'female' : 'male',
+    age: profile.age,
+    heightCm: profile.height_cm,
+    weightKg: profile.weight_kg,
+    activityLevel,
+    dietaryGoal,
+    doesSports: profile.does_sports,
+    sportsDaysPerWeek: profile.sports_days_per_week,
+    calculationBasis,
+    hasDiabetes: profile.has_diabetes,
+    hasCholesterol: profile.has_cholesterol,
+    hasHypertension: profile.has_hypertension,
+    hasB12Deficiency: Boolean(profile.has_b12_deficiency),
+    hasIronDeficiency: Boolean(profile.has_iron_deficiency),
+    hasMagnesiumDeficiency: Boolean(profile.has_magnesium_deficiency),
+    bmi: profile.bmi,
+    bmrFormulaUsed: profile.bmr_formula_used,
+    bmr: Math.round(profile.bmr),
+    tdee: Math.round(profile.tdee),
+    idealWeightKg: profile.ideal_weight_kg,
+    adjustedWeightKg: profile.adjusted_weight_kg ?? null,
+    practicalBmr:
+      profile.practical_bmr !== undefined && profile.practical_bmr !== null
+        ? Math.round(profile.practical_bmr)
+        : undefined,
+    practicalTdee:
+      profile.practical_tdee !== undefined && profile.practical_tdee !== null
+        ? Math.round(profile.practical_tdee)
+        : undefined,
+    recommendedWaterMl: profile.recommended_water_ml,
+    waterGoalMl: profile.recommended_water_ml || Math.round(profile.weight_kg * 35),
+    targetCalories: Math.round(profile.target_calories),
+    targetProteinGrams: Math.round(profile.recommended_protein_g),
+    targetCarbsGrams: Math.round(profile.recommended_carbs_g),
+    targetFatGrams: Math.round(profile.recommended_fat_g),
+  };
+}
 
 export const apiService = {
   /**
@@ -277,7 +443,18 @@ export const apiService = {
       if (!response.ok) {
         throw new Error(`Server returned HTTP ${response.status}`);
       }
-      return await response.json();
+      const data = await response.json();
+      const detectedFoods = Array.isArray(data?.detectedFoods)
+        ? data.detectedFoods.map((item: any) => ({
+            ...item,
+            ingredients: normalizeIngredients(item?.ingredients),
+          }))
+        : [];
+      return {
+        ...data,
+        plateName: data?.plateName ?? data?.plate_name ?? null,
+        detectedFoods,
+      };
     } catch (err) {
       console.warn('[analyzeFoodImage] Live API failed:', err);
       throw new Error('AI tabağınıza şu anda ulaşamadı. Bağlantınızı kontrol edip tekrar deneyin.');
@@ -376,6 +553,7 @@ export const apiService = {
       let accumulated = '';
       let finalId = `assistant-${Date.now()}`;
       let finalWarning = medicalTriggered;
+      let finalSuggestedMeal: SuggestedMealAction | undefined;
       let streamError: string | null = null;
 
       const processChunk = (rawChunk: string) => {
@@ -400,6 +578,10 @@ export const apiService = {
               if (evt.id) finalId = String(evt.id);
               if (evt.isMedicalWarning || evt.safety_flag_triggered) {
                 finalWarning = true;
+              }
+              const parsedMeal = normalizeSuggestedMeal(evt.suggestedMeal ?? evt.suggested_meal);
+              if (parsedMeal) {
+                finalSuggestedMeal = parsedMeal;
               }
             }
           } catch {
@@ -445,6 +627,7 @@ export const apiService = {
             timestamp: new Date().toISOString(),
             isMedicalWarning: finalWarning,
             safety_flag_triggered: finalWarning,
+            suggestedMeal: finalSuggestedMeal,
           });
         } else {
           reject(new Error(streamError || `Chat stream error: HTTP ${xhr.status}`));
@@ -543,6 +726,412 @@ export const apiService = {
     }
 
     return fallback;
+  },
+
+  /**
+   * Registers a new account and stores JWT access/refresh tokens in SecureStore.
+   */
+  async register(username: string, email: string, password: string): Promise<AuthTokenResponse> {
+    const baseUrl = resolveApiBaseUrl();
+    const res = await fetchWithTimeout(
+      `${baseUrl}/auth/register`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          email: email.trim().toLowerCase(),
+          password,
+        }),
+      },
+      10000
+    );
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : Array.isArray(data?.detail)
+          ? data.detail.map((d: any) => d?.msg).filter(Boolean).join(', ')
+          : `Kayıt başarısız (HTTP ${res.status})`;
+      throw new Error(detail);
+    }
+
+    if (data?.access_token) {
+      await secureStorage.setAuthToken(data.access_token);
+    }
+    if (data?.refresh_token) {
+      await secureStorage.setRefreshToken(data.refresh_token);
+    }
+    return data as AuthTokenResponse;
+  },
+
+  /**
+   * Authenticates with username or email + password and stores JWT tokens in SecureStore.
+   */
+  async login(usernameOrEmail: string, password: string): Promise<AuthTokenResponse> {
+    const baseUrl = resolveApiBaseUrl();
+    const res = await fetchWithTimeout(
+      `${baseUrl}/auth/login`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          username_or_email: usernameOrEmail.trim(),
+          password,
+        }),
+      },
+      10000
+    );
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : `Giriş başarısız (HTTP ${res.status})`;
+      throw new Error(detail);
+    }
+
+    if (data?.access_token) {
+      await secureStorage.setAuthToken(data.access_token);
+    }
+    if (data?.refresh_token) {
+      await secureStorage.setRefreshToken(data.refresh_token);
+    }
+    return data as AuthTokenResponse;
+  },
+
+  /**
+   * Fetches the authenticated user's basic account record (`GET /auth/me`).
+   */
+  async getMe(): Promise<BackendUser | null> {
+    if (isMockEnabled()) return null;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(`${baseUrl}/auth/me`, { method: 'GET' }, 7000);
+      if (!res.ok) return null;
+      return (await res.json()) as BackendUser;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Fetches the authenticated user's persisted clinical profile (`GET /users/me/profile`).
+   */
+  async getMyProfile(): Promise<BackendProfile | null> {
+    if (isMockEnabled()) return null;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(`${baseUrl}/users/me/profile`, { method: 'GET' }, 7000);
+      if (!res.ok) return null;
+      return (await res.json()) as BackendProfile;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Persists onboarding / profile updates to PostgreSQL (`PUT /users/me/profile`).
+   */
+  async updateMyProfile(payload: ProfileUpdatePayload): Promise<BackendProfile> {
+    const baseUrl = resolveApiBaseUrl();
+    const res = await authorizedFetch(
+      `${baseUrl}/users/me/profile`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+      10000
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const detail =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : `Profil güncellenemedi (HTTP ${res.status})`;
+      throw new Error(detail);
+    }
+    return data as BackendProfile;
+  },
+
+  /**
+   * Fetches conversation history from MongoDB (`GET /chat/history`).
+   */
+  async getChatHistory(sessionId?: string, limit = 30): Promise<ChatHistoryResponse> {
+    if (isMockEnabled()) {
+      return { session_id: null, messages: [] };
+    }
+    const baseUrl = resolveApiBaseUrl();
+    const params = new URLSearchParams();
+    if (sessionId) params.set('session_id', sessionId);
+    params.set('limit', String(limit));
+
+    const res = await authorizedFetch(
+      `${baseUrl}/chat/history?${params.toString()}`,
+      { method: 'GET' },
+      8000
+    );
+    if (!res.ok) {
+      return { session_id: null, messages: [] };
+    }
+    const data = await res.json();
+    const rawMessages = Array.isArray(data?.messages) ? data.messages : [];
+    const messages: ChatMessage[] = rawMessages.map((m: any, idx: number) => ({
+      id: String(m.id ?? `hist-${idx}`),
+      sender: m.sender === 'user' ? 'user' : 'assistant',
+      content: String(m.content ?? ''),
+      timestamp: formatDisplayTime(m.timestamp),
+      isMedicalWarning: Boolean(m.isMedicalWarning || m.safety_flag_triggered),
+      safety_flag_triggered: Boolean(m.safety_flag_triggered || m.isMedicalWarning),
+      suggestedMeal: normalizeSuggestedMeal(m.suggestedMeal ?? m.suggested_meal),
+    }));
+
+    return {
+      session_id: data?.session_id ?? null,
+      messages,
+    };
+  },
+
+  /**
+   * Clears chat history in MongoDB (`DELETE /chat/history`).
+   */
+  async clearChatHistory(sessionId?: string): Promise<{ deleted_turns: number }> {
+    if (isMockEnabled()) {
+      return { deleted_turns: 0 };
+    }
+    const baseUrl = resolveApiBaseUrl();
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    const res = await authorizedFetch(
+      `${baseUrl}/chat/history${query}`,
+      { method: 'DELETE' },
+      7000
+    );
+    if (!res.ok) {
+      return { deleted_turns: 0 };
+    }
+    return (await res.json()) as { deleted_turns: number };
+  },
+
+  /**
+   * Persists a logged meal to PostgreSQL (`POST /nutrition/meals`).
+   * Best-effort: returns `{ id }` on success or `null` if guest/offline.
+   */
+  async createMealLog(
+    meal: Omit<LoggedMealItem, 'id' | 'loggedAt'> | LoggedMealItem
+  ): Promise<{ id: number } | null> {
+    if (isMockEnabled()) return null;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const safeName = (meal.name || 'Öğün').trim().slice(0, 120) || 'Öğün';
+      const safePortion = Math.max(0, Number(meal.portionGrams) || 0);
+      const safeCalories = Math.max(0, Number(meal.calories) || 0);
+      const safeProtein = Math.max(0, Number(meal.proteinGrams) || 0);
+      const safeCarbs = Math.max(0, Number(meal.carbsGrams) || 0);
+      const safeFat = Math.max(0, Number(meal.fatGrams) || 0);
+      const safeFiber = Math.max(0, Number(meal.fiberGrams ?? 0) || 0);
+
+      const payload = {
+        meal_type: meal.mealType,
+        name: safeName,
+        portion_grams: safePortion,
+        calories: safeCalories,
+        protein_grams: safeProtein,
+        carbs_grams: safeCarbs,
+        fat_grams: safeFat,
+        fiber_grams: safeFiber,
+        items: [
+          {
+            food_name: safeName,
+            portion_grams: safePortion,
+            confidence_score: 1.0,
+            calories: safeCalories,
+            protein_grams: safeProtein,
+            carbs_grams: safeCarbs,
+            fat_grams: safeFat,
+            fiber_grams: safeFiber,
+          },
+        ],
+      };
+
+      const res = await authorizedFetch(
+        `${baseUrl}/nutrition/meals`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        8000
+      );
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      const id = Number(data?.id ?? data?.meal_id);
+      return Number.isFinite(id) && id > 0 ? { id } : null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Fetches today's persisted meals from PostgreSQL (`GET /nutrition/meals/today`).
+   */
+  async getTodayMeals(): Promise<LoggedMealItem[]> {
+    if (isMockEnabled()) return [];
+    const token = await secureStorage.getAuthToken();
+    if (!token) return [];
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      let res = await authorizedFetch(`${baseUrl}/nutrition/meals/today`, { method: 'GET' }, 8000);
+      if (res.status === 404) {
+        res = await authorizedFetch(`${baseUrl}/nutrition/meals`, { method: 'GET' }, 8000);
+      }
+      if (!res.ok) return [];
+      const raw = await res.json();
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.meals) ? raw.meals : [];
+
+      return list
+        .filter((entry: any) => entry && typeof entry === 'object')
+        .map((entry: any, idx: number): LoggedMealItem => {
+          const items = Array.isArray(entry.detected_items)
+            ? entry.detected_items
+            : Array.isArray(entry.items)
+            ? entry.items
+            : [];
+          const combinedName =
+            entry.name ||
+            entry.food_name ||
+            (items.length > 0
+              ? items.map((it: any) => it.food_name || it.name).filter(Boolean).join(' + ')
+              : 'Kayıtlı Öğün');
+          const totalPortion =
+            Number(entry.portion_grams ?? entry.portionGrams) ||
+            items.reduce((acc: number, it: any) => acc + Number(it.portion_grams ?? 0), 0) ||
+            150;
+          const backendId = Number(entry.id);
+
+          return {
+            id: Number.isFinite(backendId) ? `pg-meal-${backendId}` : `pg-meal-${idx}-${Date.now()}`,
+            backendMealId: Number.isFinite(backendId) ? backendId : undefined,
+            name: String(combinedName),
+            portionGrams: Math.round(totalPortion),
+            mealType: normalizeMealType(entry.meal_type ?? entry.mealType),
+            calories: Math.round(Number(entry.total_calories ?? entry.calories ?? 0)),
+            proteinGrams:
+              Math.round(Number(entry.total_protein_g ?? entry.protein_grams ?? entry.proteinGrams ?? 0) * 10) /
+              10,
+            carbsGrams:
+              Math.round(Number(entry.total_carbs_g ?? entry.carbs_grams ?? entry.carbsGrams ?? 0) * 10) /
+              10,
+            fatGrams:
+              Math.round(Number(entry.total_fat_g ?? entry.fat_grams ?? entry.fatGrams ?? 0) * 10) /
+              10,
+            fiberGrams:
+              Math.round(Number(entry.total_fiber_g ?? entry.fiber_grams ?? entry.fiberGrams ?? 0) * 10) /
+              10,
+            loggedAt: formatDisplayTime(entry.logged_at ?? entry.loggedAt),
+          };
+        });
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Deletes a meal log from PostgreSQL (`DELETE /nutrition/meals/{mealId}`).
+   */
+  async deleteMealLog(mealId: number): Promise<boolean> {
+    if (isMockEnabled()) return false;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return false;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(
+        `${baseUrl}/nutrition/meals/${encodeURIComponent(String(mealId))}`,
+        { method: 'DELETE' },
+        7000
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Searches foods via backend server-cached Open Food Facts + Turkish catalog (`GET /nutrition/search?q=...`).
+   */
+  async searchFoods(query: string, limit = 10): Promise<BackendFoodSearchItem[]> {
+    const cleanQuery = query.trim();
+    if (!cleanQuery || isMockEnabled()) return [];
+
+    const baseUrl = resolveApiBaseUrl();
+    const res = await authorizedFetch(
+      `${baseUrl}/nutrition/search?q=${encodeURIComponent(cleanQuery)}&limit=${limit}`,
+      { method: 'GET' },
+      7000
+    );
+    if (!res.ok) {
+      throw new Error(`Food search error: HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.results)
+      ? data.results
+      : Array.isArray(data?.items)
+      ? data.items
+      : [];
+
+    return rawList
+      .filter((item: any) => item && typeof item === 'object' && (item.name || item.food_name))
+      .map((item: any, idx: number): BackendFoodSearchItem => {
+        const rawFiber = item.fiberPer100g ?? item.fiber_per_100g ?? item.fiber;
+        return {
+          id: String(item.id ?? `be-food-${idx}-${Date.now()}`),
+          name: String(item.name ?? item.food_name).trim(),
+          brand: item.brand ?? null,
+          category: item.category ?? item.category_label ?? null,
+          defaultGrams: Math.max(
+            1,
+            Math.round(
+              Number(item.defaultGrams ?? item.default_grams ?? item.serving_grams ?? item.portion_grams ?? 100) || 100
+            )
+          ),
+          caloriesPer100g: Math.round(
+            Number(item.caloriesPer100g ?? item.calories_per_100g ?? item.calories ?? 0) || 0
+          ),
+          proteinPer100g:
+            Math.round(
+              (Number(item.proteinPer100g ?? item.protein_per_100g ?? item.protein ?? 0) || 0) * 10
+            ) / 10,
+          carbsPer100g:
+            Math.round(
+              (Number(item.carbsPer100g ?? item.carbs_per_100g ?? item.carbs ?? 0) || 0) * 10
+            ) / 10,
+          fatPer100g:
+            Math.round(
+              (Number(item.fatPer100g ?? item.fat_per_100g ?? item.fat ?? 0) || 0) * 10
+            ) / 10,
+          fiberPer100g:
+            rawFiber !== undefined && rawFiber !== null && Number.isFinite(Number(rawFiber))
+              ? Math.round(Number(rawFiber) * 10) / 10
+              : undefined,
+          allergens: Array.isArray(item.allergens) ? item.allergens.map(String) : undefined,
+          source: item.source ? String(item.source) : 'backend',
+        };
+      });
   },
 };
 

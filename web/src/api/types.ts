@@ -235,6 +235,12 @@ export interface NutritionalInfo {
   fiberGrams?: number;
 }
 
+export interface IngredientEstimate {
+  name: string;
+  grams: number;
+  calories?: number;
+}
+
 export interface FoodItemDetection {
   id: string;
   foodName: string;
@@ -242,10 +248,12 @@ export interface FoodItemDetection {
   confidenceScore: number;
   nutrition: NutritionalInfo;
   allergens?: string[] | null;
+  ingredients?: IngredientEstimate[] | null;
 }
 
 export interface RecognitionResponse {
   timestamp: string;
+  plateName?: string | null;
   detectedFoods: FoodItemDetection[];
   totalNutrition: NutritionalInfo;
   disclaimer: string;
@@ -279,6 +287,17 @@ export interface UserDietContext {
   recentMealNames?: string[];
 }
 
+export interface SuggestedMeal {
+  name: string;
+  portionGrams: number;
+  mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack';
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams?: number;
+}
+
 export interface ChatResponse {
   id: string;
   sender: 'assistant';
@@ -287,6 +306,7 @@ export interface ChatResponse {
   session_id: string;
   safety_flag_triggered: boolean;
   isMedicalWarning: boolean;
+  suggestedMeal?: SuggestedMeal | null;
   model?: string | null;
   ai_available: boolean;
 }
@@ -298,6 +318,7 @@ export interface ChatHistoryMessage {
   timestamp: string;
   safety_flag_triggered?: boolean;
   isMedicalWarning?: boolean;
+  suggestedMeal?: SuggestedMeal | null;
   model?: string | null;
   ai_available?: boolean;
   workflowStage?: 1 | 2 | 3 | 4;
@@ -334,8 +355,75 @@ export interface ExtractProfileResponse {
   ai_available: boolean;
 }
 
+export interface MealFoodItemCreate {
+  food_name: string;
+  portion_grams?: number;
+  confidence_score?: number;
+  calories?: number;
+  protein_grams?: number;
+  carbs_grams?: number;
+  fat_grams?: number;
+  fiber_grams?: number;
+}
+
+export interface MealLogCreate {
+  name: string;
+  meal_type?: 'breakfast' | 'lunch' | 'dinner' | 'snack' | string;
+  portion_grams?: number;
+  calories: number;
+  protein_grams: number;
+  carbs_grams: number;
+  fat_grams: number;
+  fiber_grams?: number;
+  items?: MealFoodItemCreate[] | null;
+}
+
+export interface MealLogRead {
+  id: number;
+  name: string;
+  meal_type: string;
+  portion_grams: number;
+  total_calories: number;
+  total_protein_g: number;
+  total_carbs_g: number;
+  total_fat_g: number;
+  total_fiber_g: number;
+  logged_at: string;
+}
+
+export interface TodayMealsResponse {
+  date: string;
+  meals: MealLogRead[];
+  totals: NutritionalInfo;
+}
+
+export interface MealDeleteResponse {
+  deleted: boolean;
+  id: number;
+}
+
+export interface FoodSearchItem {
+  id: string;
+  name: string;
+  category: string;
+  default_grams: number;
+  calories_per_100g: number;
+  protein_per_100g: number;
+  carbs_per_100g: number;
+  fat_per_100g: number;
+  fiber_per_100g?: number;
+  allergens: string[];
+  source: string;
+}
+
+export interface FoodSearchResponse {
+  query: string;
+  items: FoodSearchItem[];
+}
+
 export interface LoggedMeal {
   id: string;
+  backendId?: number;
   name: string;
   mealType: 'breakfast' | 'lunch' | 'dinner' | 'snack';
   portionGrams: number;

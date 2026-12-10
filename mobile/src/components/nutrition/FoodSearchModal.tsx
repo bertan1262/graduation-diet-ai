@@ -16,6 +16,7 @@ import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { MealType } from '../../types';
 import { useDietStore } from '../../store/useDietStore';
+import { apiService } from '../../services/api';
 import { matchUserAllergens } from '../../utils/allergenMatcher';
 
 export interface SearchFoodItem {
@@ -314,7 +315,9 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
   initialMealType = 'lunch',
 }) => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
+  const useMockData = useDietStore((state) => state.useMockData);
   const addMeal = useDietStore((state) => state.addMeal);
+  const updateMeal = useDietStore((state) => state.updateMeal);
   const userProfile = useDietStore((state) => state.userProfile);
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
@@ -350,13 +353,43 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
     return [...filteredLocalFoods, ...onlineResults];
   }, [filteredLocalFoods, onlineResults]);
 
-  // Online search query to Open Food Facts
+  // Online search: queries DietAI server-cached search first, falls back to direct Open Food Facts
   const handleOnlineSearch = async () => {
     const q = searchQuery.trim();
     if (!q || q.length < 2) return;
 
     setIsSearchingOnline(true);
     try {
+      // 1. Try DietAI backend cached food search first when live
+      if (!useMockData) {
+        try {
+          const backendItems = await apiService.searchFoods(q, 10);
+          if (backendItems.length > 0) {
+            const mappedBackend: SearchFoodItem[] = backendItems.map((item, idx) => {
+              const displayName = item.brand ? `${item.brand} - ${item.name}` : item.name;
+              return {
+                id: `be-${item.id || idx}-${Date.now()}`,
+                name: displayName.slice(0, 44),
+                category: 'snack',
+                categoryLabel: item.category || 'DietAI Veritabanı',
+                defaultGrams: item.defaultGrams || 100,
+                caloriesPer100g: item.caloriesPer100g,
+                proteinPer100g: item.proteinPer100g,
+                carbsPer100g: item.carbsPer100g,
+                fatPer100g: item.fatPer100g,
+                fiberPer100g: item.fiberPer100g,
+                icon: '📦',
+              };
+            });
+            setOnlineResults(mappedBackend);
+            return;
+          }
+        } catch {
+          // Backend offline or route unavailable -> fall back cleanly to direct Open Food Facts
+        }
+      }
+
+      // 2. Direct Open Food Facts fallback
       const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
         q
       )}&search_simple=1&action=process&json=1&page_size=6&fields=product_name,product_name_tr,brands,nutriments,serving_quantity`;
@@ -433,7 +466,7 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
       userAllergies,
     });
 
-    addMeal({
+    const mealPayload = {
       name: `${selectedFood.icon} ${selectedFood.name}`,
       portionGrams,
       mealType,
@@ -443,7 +476,7 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
       fatGrams: computedNutrition.fat,
       fiberGrams: computedNutrition.fiber,
       servingCount: 1,
-      servingUnit: 'g',
+      servingUnit: 'g' as const,
       allergens:
         allergenCheck.matchedUserAllergies.length > 0
           ? allergenCheck.matchedUserAllergies
@@ -452,7 +485,19 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
         allergenCheck.matchedUserAllergies.length > 0
           ? `Alerjen Uyarısı: ${allergenCheck.matchedUserAllergies.join(', ')}`
           : undefined,
-    });
+    };
+
+    const created = addMeal(mealPayload);
+    if (!useMockData) {
+      apiService
+        .createMealLog(mealPayload)
+        .then((res) => {
+          if (res?.id && created?.id) {
+            updateMeal(created.id, { backendMealId: res.id });
+          }
+        })
+        .catch(() => {});
+    }
 
     setSelectedFood(null);
     setSearchQuery('');

@@ -14,6 +14,8 @@ import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { LoggedMealItem, MealType } from '../types';
 import { useDietStore } from '../store/useDietStore';
+import { apiService } from '../services/api';
+import { secureStorage } from '../services/secureStorage';
 import { CalorieRing } from '../components/dashboard/CalorieRing';
 import { MacroBar } from '../components/dashboard/MacroBar';
 import { WaterTracker } from '../components/dashboard/WaterTracker';
@@ -35,6 +37,7 @@ export const DashboardScreen: React.FC = () => {
   const addMeal = useDietStore((state) => state.addMeal);
   const updateMeal = useDietStore((state) => state.updateMeal);
   const removeMeal = useDietStore((state) => state.removeMeal);
+  const setTodayMeals = useDietStore((state) => state.setTodayMeals);
   const getDailySummary = useDietStore((state) => state.getDailySummary);
   const useMockData = useDietStore((state) => state.useMockData);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
@@ -59,6 +62,48 @@ export const DashboardScreen: React.FC = () => {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     }
   }, [isCalorieTargetReached]);
+
+  // Best-effort PostgreSQL meal hydration on mount when logged in & live
+  useEffect(() => {
+    if (useMockData) return;
+    let mounted = true;
+
+    (async () => {
+      try {
+        const token = await secureStorage.getAuthToken();
+        if (!token || !mounted) return;
+        const remoteMeals = await apiService.getTodayMeals();
+        if (!mounted || remoteMeals.length === 0) return;
+
+        const existing = useDietStore.getState().todayMeals;
+        const existingBackendIds = new Set(
+          existing
+            .map((m) => m.backendMealId)
+            .filter((id): id is number => typeof id === 'number')
+        );
+        const newFromServer = remoteMeals.filter(
+          (m) => m.backendMealId !== undefined && !existingBackendIds.has(m.backendMealId)
+        );
+        if (newFromServer.length > 0) {
+          setTodayMeals([...newFromServer, ...existing]);
+        }
+      } catch {
+        // Non-blocking: local Zustand meals remain authoritative offline
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [useMockData, setTodayMeals]);
+
+  const handleDeleteMeal = (mealId: string) => {
+    const target = todayMeals.find((m) => m.id === mealId);
+    removeMeal(mealId);
+    if (target?.backendMealId && !useDietStore.getState().useMockData) {
+      apiService.deleteMealLog(target.backendMealId).catch(() => {});
+    }
+  };
 
   const handleQuickAdd = (mealType: MealType) => {
     const presets: Record<
@@ -117,7 +162,7 @@ export const DashboardScreen: React.FC = () => {
     };
 
     const preset = presets[mealType];
-    addMeal({
+    const mealPayload = {
       name: preset.name,
       mealType,
       portionGrams: preset.portionGrams,
@@ -127,7 +172,18 @@ export const DashboardScreen: React.FC = () => {
       fatGrams: preset.fatGrams,
       fiberGrams: preset.fiberGrams,
       allergens: preset.allergens,
-    });
+    };
+    const created = addMeal(mealPayload);
+    if (!useDietStore.getState().useMockData) {
+      apiService
+        .createMealLog(mealPayload)
+        .then((res) => {
+          if (res?.id && created?.id) {
+            updateMeal(created.id, { backendMealId: res.id });
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   return (
@@ -215,6 +271,8 @@ export const DashboardScreen: React.FC = () => {
                   <Text style={styles.bgAnalysisTitle} numberOfLines={1}>
                     {pendingAnalysis.status === 'analyzing'
                       ? 'Tabağınızdaki besinler hesaplanıyor'
+                      : pendingAnalysis.plateName
+                      ? pendingAnalysis.plateName
                       : pendingAnalysis.detectedFoods &&
                         pendingAnalysis.detectedFoods.length > 0
                       ? pendingAnalysis.detectedFoods.map((f) => f.foodName).join(' + ')
@@ -443,7 +501,7 @@ export const DashboardScreen: React.FC = () => {
               icon="🌅"
               mealType="breakfast"
               meals={todayMeals.filter((m) => m.mealType === 'breakfast')}
-              onDeleteMeal={removeMeal}
+              onDeleteMeal={handleDeleteMeal}
               onQuickAdd={handleQuickAdd}
               onEditMeal={setSelectedMealForEdit}
             />
@@ -453,7 +511,7 @@ export const DashboardScreen: React.FC = () => {
               icon="☀️"
               mealType="lunch"
               meals={todayMeals.filter((m) => m.mealType === 'lunch')}
-              onDeleteMeal={removeMeal}
+              onDeleteMeal={handleDeleteMeal}
               onQuickAdd={handleQuickAdd}
               onEditMeal={setSelectedMealForEdit}
             />
@@ -463,7 +521,7 @@ export const DashboardScreen: React.FC = () => {
               icon="🌙"
               mealType="dinner"
               meals={todayMeals.filter((m) => m.mealType === 'dinner')}
-              onDeleteMeal={removeMeal}
+              onDeleteMeal={handleDeleteMeal}
               onQuickAdd={handleQuickAdd}
               onEditMeal={setSelectedMealForEdit}
             />
@@ -473,7 +531,7 @@ export const DashboardScreen: React.FC = () => {
               icon="🍏"
               mealType="snack"
               meals={todayMeals.filter((m) => m.mealType === 'snack')}
-              onDeleteMeal={removeMeal}
+              onDeleteMeal={handleDeleteMeal}
               onQuickAdd={handleQuickAdd}
               onEditMeal={setSelectedMealForEdit}
             />
@@ -499,6 +557,7 @@ export const DashboardScreen: React.FC = () => {
         <FoodAnalysisModal
           visible={isPendingModalOpen}
           imageUri={pendingAnalysis.imageUri ?? null}
+          plateName={pendingAnalysis.plateName}
           detectedFood={pendingAnalysis.detectedFood}
           detectedFoods={pendingAnalysis.detectedFoods}
           onClose={() => {

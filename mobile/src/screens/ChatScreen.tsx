@@ -13,11 +13,13 @@ import {
 } from 'react-native';
 import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
-import { ChatMessage, UserDietContext } from '../types';
+import { ChatMessage, SuggestedMealAction, UserDietContext } from '../types';
 import { ChatBubble } from '../components/chat/ChatBubble';
 import { QuickPromptChips } from '../components/chat/QuickPromptChips';
 import { TypingIndicator } from '../components/chat/TypingIndicator';
+import { AppIcon } from '../components/common/AppIcon';
 import { useDietStore } from '../store/useDietStore';
+import { secureStorage } from '../services/secureStorage';
 import {
   apiService,
   isMedicalQuery,
@@ -33,7 +35,10 @@ export const ChatScreen: React.FC = () => {
   const messages = useDietStore((state) => state.chatMessages);
   const addChatMessage = useDietStore((state) => state.addChatMessage);
   const updateChatMessage = useDietStore((state) => state.updateChatMessage);
+  const setChatMessages = useDietStore((state) => state.setChatMessages);
   const clearChatMessages = useDietStore((state) => state.clearChatMessages);
+  const addMeal = useDietStore((state) => state.addMeal);
+  const updateMeal = useDietStore((state) => state.updateMeal);
   const getDailySummary = useDietStore((state) => state.getDailySummary);
   const useMockData = useDietStore((state) => state.useMockData);
 
@@ -84,6 +89,29 @@ export const ChatScreen: React.FC = () => {
     };
   }, []);
 
+  // Hydrate MongoDB chat history on mount when live & authenticated
+  useEffect(() => {
+    if (useMockData) return;
+    let isMounted = true;
+
+    (async () => {
+      try {
+        const token = await secureStorage.getAuthToken();
+        if (!token || !isMounted) return;
+        const history = await apiService.getChatHistory();
+        if (isMounted && history.messages && history.messages.length > 0) {
+          setChatMessages(history.messages);
+        }
+      } catch {
+        // Silently keep local persisted chat messages if offline
+      }
+    })();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [useMockData, setChatMessages]);
+
   // Auto-scroll to latest message
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -131,10 +159,41 @@ export const ChatScreen: React.FC = () => {
         {
           text: 'Sıfırla',
           style: 'destructive',
-          onPress: () => clearChatMessages(),
+          onPress: () => {
+            clearChatMessages();
+            if (!useDietStore.getState().useMockData) {
+              apiService.clearChatHistory().catch(() => {});
+            }
+          },
         },
       ]
     );
+  };
+
+  const handleAddSuggestedMeal = (meal: SuggestedMealAction) => {
+    const payload = {
+      name: meal.name,
+      portionGrams: meal.portionGrams,
+      mealType: meal.mealType,
+      calories: meal.calories,
+      proteinGrams: meal.proteinGrams,
+      carbsGrams: meal.carbsGrams,
+      fatGrams: meal.fatGrams,
+      fiberGrams: meal.fiberGrams,
+      sugarGrams: meal.sugarGrams,
+      sodiumMg: meal.sodiumMg,
+    };
+    const created = addMeal(payload);
+    if (!useDietStore.getState().useMockData) {
+      apiService
+        .createMealLog(payload)
+        .then((res) => {
+          if (res?.id && created?.id) {
+            updateMeal(created.id, { backendMealId: res.id });
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleSendMessage = (textToSend?: string) => {
@@ -206,6 +265,7 @@ export const ChatScreen: React.FC = () => {
               ...liveMessage,
               isMedicalWarning: isWarning,
               safety_flag_triggered: isWarning,
+              suggestedMeal: liveMessage.suggestedMeal,
               timestamp: getTimeString(),
             });
           } else {
@@ -213,6 +273,7 @@ export const ChatScreen: React.FC = () => {
               content: liveMessage.content,
               isMedicalWarning: isWarning,
               safety_flag_triggered: isWarning,
+              suggestedMeal: liveMessage.suggestedMeal,
               timestamp: getTimeString(),
             });
           }
@@ -247,7 +308,7 @@ export const ChatScreen: React.FC = () => {
       <View style={styles.topHeader}>
         <View style={styles.headerTitleGroup}>
           <View style={styles.headerAvatar}>
-            <Text style={styles.headerAvatarEmoji}>🤖</Text>
+            <AppIcon name="sparkles" size={18} color={theme.primary} strokeWidth={2.2} />
           </View>
           <View>
             <Text style={styles.headerTitle}>DietAI Diyetisyeni</Text>
@@ -265,13 +326,26 @@ export const ChatScreen: React.FC = () => {
           onPress={handleClearHistory}
           activeOpacity={0.7}
         >
-          <Text style={styles.clearButtonText}>🗑️ Sıfırla</Text>
+          <AppIcon
+            name="trash"
+            size={13}
+            color={isDarkMode ? '#94A3B8' : '#64748B'}
+            strokeWidth={2.1}
+          />
+          <Text style={styles.clearButtonText}>Sıfırla</Text>
         </TouchableOpacity>
       </View>
 
       {/* 2. Legal Safety Guardrail Banner */}
       <View style={styles.safetyBanner}>
-        <Text style={styles.safetyIcon}>🛡️</Text>
+        <View style={styles.safetyIconWrap}>
+          <AppIcon
+            name="shield"
+            size={15}
+            color={isDarkMode ? '#93C5FD' : '#1E40AF'}
+            strokeWidth={2.1}
+          />
+        </View>
         <Text style={styles.safetyText}>
           <Text style={styles.safetyBold}>Tıbbi Sorumluluk Reddi: </Text>
           DietAI genel beslenme ve kalori rehberliği sunar; tıbbi tanı koyamaz ve ilaç tedavisi öneremez.
@@ -283,7 +357,9 @@ export const ChatScreen: React.FC = () => {
         ref={flatListRef}
         data={messages}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <ChatBubble message={item} />}
+        renderItem={({ item }) => (
+          <ChatBubble message={item} onAddSuggestedMeal={handleAddSuggestedMeal} />
+        )}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         keyboardDismissMode="interactive"
@@ -319,7 +395,7 @@ export const ChatScreen: React.FC = () => {
           disabled={!inputText.trim() || isTyping}
           activeOpacity={0.8}
         >
-          <Text style={styles.sendButtonIcon}>⬆️</Text>
+          <AppIcon name="send" size={18} color="#FFFFFF" strokeWidth={2.4} />
         </TouchableOpacity>
       </View>
     </View>
@@ -388,8 +464,11 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: theme.textMuted,
     },
     clearButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
       paddingHorizontal: Spacing.sm + 2,
-      paddingVertical: 5,
+      paddingVertical: 6,
       borderRadius: BorderRadius.md,
       backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
       borderWidth: 1,
@@ -410,9 +489,8 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       borderBottomWidth: 1,
       borderBottomColor: isDarkMode ? '#1E3A8A' : '#DBEAFE',
     },
-    safetyIcon: {
-      fontSize: 13,
-      marginRight: Spacing.xs,
+    safetyIconWrap: {
+      marginRight: Spacing.xs + 2,
     },
     safetyText: {
       ...Typography.tiny,

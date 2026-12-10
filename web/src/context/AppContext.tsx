@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   api,
   clearTokens,
@@ -16,6 +16,7 @@ import type {
   HealthResponse,
   LoggedMeal,
   MealDistributionResponse,
+  MealLogRead,
   MealSlotId,
   ProfileRead,
   TabKey,
@@ -128,6 +129,34 @@ const INITIAL_MEALS: LoggedMeal[] = [
   },
 ];
 
+function normalizeMealType(raw?: string): LoggedMeal['mealType'] {
+  if (raw === 'breakfast' || raw === 'lunch' || raw === 'dinner' || raw === 'snack') {
+    return raw;
+  }
+  return 'snack';
+}
+
+function formatLoggedTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function mapMealLogRead(meal: MealLogRead): LoggedMeal {
+  return {
+    id: `db-${meal.id}`,
+    backendId: meal.id,
+    name: meal.name,
+    mealType: normalizeMealType(meal.meal_type),
+    portionGrams: Math.round(meal.portion_grams),
+    calories: Math.round(meal.total_calories),
+    proteinGrams: Math.round(meal.total_protein_g),
+    carbsGrams: Math.round(meal.total_carbs_g),
+    fatGrams: Math.round(meal.total_fat_g),
+    loggedAt: formatLoggedTime(meal.logged_at),
+  };
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -168,6 +197,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isPolishingMenu, setIsPolishingMenu] = useState<boolean>(false);
 
   const [todayMeals, setTodayMeals] = useState<LoggedMeal[]>(INITIAL_MEALS);
+  const todayMealsRef = useRef<LoggedMeal[]>(todayMeals);
+  todayMealsRef.current = todayMeals;
   const [waterIntakeMl, setWaterIntakeMl] = useState<number>(1500);
   const [telemetry, setTelemetry] = useState<TelemetryEntry[]>([]);
 
@@ -354,6 +385,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {
         setSavedProfile(null);
       }
+      try {
+        const today = await api.getTodayMeals();
+        if (today.meals.length > 0) {
+          setTodayMeals(today.meals.map(mapMealLogRead));
+        } else {
+          setTodayMeals((prev) => prev.filter((m) => m.backendId === undefined));
+        }
+      } catch {
+        // Offline or meal sync unavailable — keep local meals intact
+      }
     } catch {
       clearTokens();
       setUser(null);
@@ -389,14 +430,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const addLoggedMeal = useCallback((meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => {
-    const now = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-    setTodayMeals((prev) => [{ ...meal, id: `meal-${Date.now()}`, loggedAt: now }, ...prev]);
-  }, []);
+  const addLoggedMeal = useCallback(
+    (meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => {
+      const now = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+      const localId = `meal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const optimistic: LoggedMeal = { ...meal, id: localId, loggedAt: now };
 
-  const removeLoggedMeal = useCallback((id: string) => {
-    setTodayMeals((prev) => prev.filter((m) => m.id !== id));
-  }, []);
+      setTodayMeals((prev) => {
+        const base = user ? prev.filter((m) => !m.id.startsWith('seed-')) : prev;
+        return [optimistic, ...base];
+      });
+
+      if (user && getAccessToken()) {
+        void api
+          .createMealLog({
+            name: meal.name,
+            meal_type: meal.mealType,
+            portion_grams: meal.portionGrams,
+            calories: meal.calories,
+            protein_grams: meal.proteinGrams,
+            carbs_grams: meal.carbsGrams,
+            fat_grams: meal.fatGrams,
+          })
+          .then((saved) => {
+            setTodayMeals((prev) =>
+              prev.map((m) =>
+                m.id === localId
+                  ? { ...m, backendId: saved.id, loggedAt: formatLoggedTime(saved.logged_at) }
+                  : m
+              )
+            );
+          })
+          .catch(() => {
+            // Guest/offline resilience: keep optimistic local meal
+          });
+      }
+    },
+    [user]
+  );
+
+  const removeLoggedMeal = useCallback(
+    (id: string) => {
+      const target = todayMealsRef.current.find((m) => m.id === id);
+      setTodayMeals((prev) => prev.filter((m) => m.id !== id));
+
+      if (target?.backendId !== undefined && user && getAccessToken()) {
+        void api.deleteMealLog(target.backendId).catch(() => {
+          // Offline or already deleted — never break local state
+        });
+      }
+    },
+    [user]
+  );
 
   const buildDietContext = useCallback((): UserDietContext => {
     const consumedCalories = Math.round(todayMeals.reduce((acc, m) => acc + m.calories, 0));
@@ -454,6 +539,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearTokens();
           setUser(null);
           setSavedProfile(null);
+          setTodayMeals(INITIAL_MEALS);
         },
         refreshAccount,
         fullName,

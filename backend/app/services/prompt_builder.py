@@ -13,7 +13,7 @@ Upgraded with clinical prompt engineering ported from DietAssist Pro (diet_app):
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.services.chat_history import ChatTurn
@@ -71,7 +71,9 @@ KESİN ETİK, KLİNİK VE YASAL KURALLAR:
 
 CEVAP STİLİ:
 - Türkçe, samimi ve kısa cevap ver (en fazla birkaç paragraf veya madde listesi).
-- Bağlamda olmayan bir bilgi gerekiyorsa tahmin etme, kullanıcıya sor."""
+- Bağlamda olmayan bir bilgi gerekiyorsa tahmin etme, kullanıcıya sor.
+- ÖĞÜN ÖNERİ KARTI (OPSİYONEL): YALNIZCA kullanıcıya gramajı ve kalorisi belli, somut ve tek bir öğün veya ara öğün önerdiğinde (genel beslenme sohbetinde veya tıbbi uyarılarda DEĞİL), yanıtının EN SONUNA şu etiketi ekleyebilirsin (mealType: "breakfast" | "lunch" | "dinner" | "snack"):
+  [SUGGESTED_MEAL]{{"name":"...","portionGrams":200,"mealType":"dinner","calories":380,"proteinGrams":35,"carbsGrams":15,"fatGrams":18}}[/SUGGESTED_MEAL]"""
 
 SENSITIVE_TOPIC_INSTRUCTION = """
 EK GÜVENLİK TALİMATI (bu mesaj için):
@@ -283,6 +285,11 @@ def build_chat_payload(
 # ==============================================================================
 
 _THINK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_SUGGESTED_MEAL_RE = re.compile(
+    r"\[SUGGESTED_MEAL\]([\s\S]*?)\[/SUGGESTED_MEAL\]",
+    re.IGNORECASE,
+)
+_SUGGESTED_MEAL_OPEN_RE = re.compile(r"\[SUGGESTED_MEAL\]([\s\S]*)$", re.IGNORECASE)
 
 
 def strip_think_tags(raw: str) -> str:
@@ -301,6 +308,28 @@ def extract_json_object(raw: str) -> Optional[Dict[str, Any]]:
         return parsed if isinstance(parsed, dict) else None
     except ValueError:
         return None
+
+
+def extract_suggested_meal_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """
+    Strips an optional `[SUGGESTED_MEAL]{...}[/SUGGESTED_MEAL]` tag block from an LLM reply
+    and returns `(clean_visible_text, parsed_meal_dict_or_None)`.
+    """
+    raw = text or ""
+    match = _SUGGESTED_MEAL_RE.search(raw)
+    if match:
+        inner = match.group(1)
+        cleaned = (raw[: match.start()] + raw[match.end() :]).strip()
+        cleaned = _SUGGESTED_MEAL_RE.sub("", cleaned).strip()
+        return cleaned, extract_json_object(inner)
+
+    open_match = _SUGGESTED_MEAL_OPEN_RE.search(raw)
+    if open_match:
+        inner = open_match.group(1)
+        cleaned = raw[: open_match.start()].strip()
+        return cleaned, extract_json_object(inner)
+
+    return raw.strip(), None
 
 
 def _clean_bullet(line: str) -> str:

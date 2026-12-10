@@ -10,6 +10,12 @@ class NutritionalInfo(BaseModel):
     fiberGrams: Optional[float] = 0.0
 
 
+class IngredientEstimate(BaseModel):
+    name: str
+    grams: float
+    calories: Optional[float] = None
+
+
 class FoodItemDetection(BaseModel):
     id: str
     foodName: str
@@ -17,6 +23,7 @@ class FoodItemDetection(BaseModel):
     confidenceScore: float
     nutrition: NutritionalInfo
     allergens: Optional[List[str]] = None
+    ingredients: Optional[List[IngredientEstimate]] = None
 
 
 # ~10 MB decoded image is plenty for a phone photo; protects the API from huge payloads.
@@ -38,6 +45,7 @@ class PhotoAnalysisRequest(BaseModel):
 
 class RecognitionResponse(BaseModel):
     timestamp: str
+    plateName: Optional[str] = None
     detectedFoods: List[FoodItemDetection]
     totalNutrition: NutritionalInfo
     disclaimer: str = "Tüm porsiyon ve besin hesaplamaları yapay zekâ tahmini olup tıbbi teşhis niteliği taşımaz."
@@ -340,3 +348,69 @@ class BarcodeScanResponse(BaseModel):
     imageUrl: Optional[str] = None
     detection: FoodItemDetection
     disclaimer: str = "Barkod/QR besin değerleri Open Food Facts ve ürün etiket verilerine dayanmaktadır; tıbbi tavsiye değildir."
+
+
+class MealFoodItemCreate(BaseModel):
+    food_name: str = Field(..., min_length=1, max_length=120)
+    portion_grams: float = Field(default=100.0, ge=0)
+    confidence_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    calories: float = Field(default=0.0, ge=0)
+    protein_grams: float = Field(default=0.0, ge=0)
+    carbs_grams: float = Field(default=0.0, ge=0)
+    fat_grams: float = Field(default=0.0, ge=0)
+    fiber_grams: float = Field(default=0.0, ge=0)
+
+
+class MealLogCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    meal_type: str = Field(default="general", min_length=1, max_length=32)
+    portion_grams: float = Field(default=100.0, ge=0)
+    calories: float = Field(..., ge=0)
+    protein_grams: float = Field(..., ge=0)
+    carbs_grams: float = Field(..., ge=0)
+    fat_grams: float = Field(..., ge=0)
+    fiber_grams: float = Field(default=0.0, ge=0)
+    items: Optional[List[MealFoodItemCreate]] = None
+
+
+class MealLogRead(BaseModel):
+    id: int
+    name: str
+    meal_type: str
+    portion_grams: float
+    total_calories: float
+    total_protein_g: float
+    total_carbs_g: float
+    total_fat_g: float
+    total_fiber_g: float
+    logged_at: str
+
+
+class TodayMealsResponse(BaseModel):
+    date: str
+    meals: List[MealLogRead]
+    totals: NutritionalInfo
+
+
+class MealDeleteResponse(BaseModel):
+    deleted: bool = True
+    id: int
+
+
+class FoodSearchItem(BaseModel):
+    id: str
+    name: str
+    category: str
+    default_grams: float
+    calories_per_100g: float
+    protein_per_100g: float
+    carbs_per_100g: float
+    fat_per_100g: float
+    fiber_per_100g: float = 0.0
+    allergens: List[str] = Field(default_factory=list)
+    source: str
+
+
+class FoodSearchResponse(BaseModel):
+    query: str
+    items: List[FoodSearchItem]

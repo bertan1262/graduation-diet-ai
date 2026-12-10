@@ -12,6 +12,12 @@ export interface NutritionalInfo {
   sodiumMg?: number;
 }
 
+export interface IngredientEstimate {
+  name: string;
+  grams: number;
+  calories?: number;
+}
+
 export interface FoodItemDetection {
   id: string;
   foodName: string;
@@ -19,11 +25,13 @@ export interface FoodItemDetection {
   confidenceScore: number;
   nutrition: NutritionalInfo;
   allergens?: string[];
+  ingredients?: IngredientEstimate[] | null;
   pinPosition?: { topPercent: number; leftPercent: number };
 }
 
 export interface RecognitionResponse {
   timestamp: string;
+  plateName?: string | null;
   detectedFoods: FoodItemDetection[];
   totalNutrition: NutritionalInfo;
   disclaimer: string;
@@ -31,6 +39,7 @@ export interface RecognitionResponse {
 
 export interface LoggedMealItem {
   id: string;
+  backendMealId?: number;
   name: string;
   portionGrams: number;
   mealType: MealType;
@@ -66,6 +75,7 @@ export interface PendingMealAnalysis {
   status: 'idle' | 'analyzing' | 'ready' | 'error';
   imageUri?: string;
   startedAt?: number;
+  plateName?: string | null;
   detectedFood?: FoodItemDetection;
   detectedFoods?: FoodItemDetection[];
 }
@@ -200,8 +210,15 @@ export interface UserProfile {
   hasDiabetes?: boolean;
   hasCholesterol?: boolean;
   hasHypertension?: boolean;
+  hasB12Deficiency?: boolean;
+  hasIronDeficiency?: boolean;
+  hasMagnesiumDeficiency?: boolean;
   bmrFormulaUsed?: string;
   idealWeightKg?: number;
+  adjustedWeightKg?: number | null;
+  practicalBmr?: number;
+  practicalTdee?: number;
+  recommendedWaterMl?: number;
   bmi?: number;
   // Cal AI & Calz Onboarding Wizard additions
   weeklyPaceKg?: number;
@@ -284,4 +301,84 @@ export interface DayPlan {
   lunch: MealRecipe;
   dinner: MealRecipe;
   snack: MealRecipe;
+}
+
+export interface BackendUser {
+  id: number;
+  username: string;
+  email: string;
+  is_onboarded: boolean;
+  is_active?: boolean;
+  created_at?: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type?: string;
+  expires_in?: number;
+  user?: BackendUser | null;
+}
+
+export interface BackendProfile {
+  user_id: number;
+  full_name?: string | null;
+  weight_kg: number;
+  height_cm: number;
+  age: number;
+  gender: 'male' | 'female' | string;
+  does_sports: boolean;
+  sports_days_per_week: number;
+  activity_level: ActivityLevel | string;
+  activity_factor: number;
+  goal: DietaryGoal | string;
+  calculation_basis: CalculationBasis | string;
+  has_diabetes: boolean;
+  has_cholesterol: boolean;
+  has_hypertension: boolean;
+  has_b12_deficiency?: boolean;
+  has_iron_deficiency?: boolean;
+  has_magnesium_deficiency?: boolean;
+  bmi: number;
+  is_obese?: boolean;
+  bmr_formula_used: string;
+  bmr: number;
+  tdee: number;
+  ideal_bmi_for_age: number;
+  ideal_weight_kg: number;
+  ideal_bmr: number;
+  ideal_tdee: number;
+  adjusted_weight_kg?: number | null;
+  practical_bmr?: number | null;
+  practical_tdee?: number | null;
+  recommended_water_ml?: number;
+  target_calories: number;
+  recommended_protein_g: number;
+  recommended_carbs_g: number;
+  recommended_fat_g: number;
+  updated_at?: string;
+}
+
+export interface ProfileUpdatePayload extends BMRCalculationRequest {
+  full_name?: string;
+}
+
+export interface BackendFoodSearchItem {
+  id: string;
+  name: string;
+  brand?: string | null;
+  category?: string | null;
+  defaultGrams: number;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  carbsPer100g: number;
+  fatPer100g: number;
+  fiberPer100g?: number;
+  allergens?: string[];
+  source?: string;
+}
+
+export interface ChatHistoryResponse {
+  session_id: string | null;
+  messages: ChatMessage[];
 }

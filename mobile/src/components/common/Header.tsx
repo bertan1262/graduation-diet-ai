@@ -6,6 +6,7 @@ import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
 import { useLiveToday } from '../../utils/dateUtils';
+import { AppIcon } from './AppIcon';
 
 interface HeaderProps {
   title?: string;
@@ -58,7 +59,14 @@ export const Header: React.FC<HeaderProps> = ({
       />
       <View style={styles.textContainer}>
         <View style={styles.brandRow}>
-          <Text style={styles.leafIcon}>🥗</Text>
+          <View
+            style={[
+              styles.leafBadge,
+              { backgroundColor: theme.primaryMuted, borderColor: theme.primaryLight },
+            ]}
+          >
+            <AppIcon name="leaf" size={16} color={theme.primary} strokeWidth={2.2} />
+          </View>
           <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
         </View>
         <Text style={[styles.subtitle, { color: theme.textMuted }]}>{formattedDate}</Text>
@@ -82,7 +90,12 @@ export const Header: React.FC<HeaderProps> = ({
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Text style={styles.themeToggleIcon}>{isDarkMode ? '☀️' : '🌙'}</Text>
+              <AppIcon
+                name={isDarkMode ? 'sun' : 'moon'}
+                size={18}
+                color={isDarkMode ? '#FBBF24' : theme.textSecondary}
+                strokeWidth={2}
+              />
             </TouchableOpacity>
 
             {showAvatar && (
@@ -128,9 +141,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  leafIcon: {
-    fontSize: 20,
-    marginRight: Spacing.xs,
+  leafBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: BorderRadius.sm,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: Spacing.sm,
   },
   title: {
     ...Typography.h2,
