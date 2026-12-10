@@ -410,59 +410,69 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                   </Text>
                 </View>
 
-                {plateItems.map((item, idx) => {
-                  const isSelected = idx === activeItemIndex;
-                  const coord = PIN_COORDINATES[idx % PIN_COORDINATES.length];
-                  return (
-                    <TouchableOpacity
-                      key={`pin-${item.id}`}
-                      style={[
-                        styles.foodPinChip,
-                        { top: coord.top, left: coord.left },
-                        isSelected && styles.foodPinChipActive,
-                      ]}
-                      onPress={() => {
-                        setActiveItemIndex(idx);
-                        setShowDisambiguation(false);
-                      }}
-                      activeOpacity={0.85}
-                    >
-                      <View
+                {plateItems
+                  .map((item, idx) => ({ item, idx }))
+                  .filter(({ idx }) => plateItems.length <= 3 || idx === activeItemIndex)
+                  .map(({ item, idx }) => {
+                    const isSelected = idx === activeItemIndex;
+                    const coord =
+                      plateItems.length > 3
+                        ? PIN_COORDINATES[0]
+                        : PIN_COORDINATES[idx % PIN_COORDINATES.length];
+                    return (
+                      <TouchableOpacity
+                        key={`pin-${item.id}`}
                         style={[
-                          styles.foodPinDot,
-                          isSelected && { backgroundColor: '#FFFFFF' },
+                          styles.foodPinChip,
+                          { top: coord.top, left: coord.left },
+                          isSelected && styles.foodPinChipActive,
                         ]}
-                      />
-                      <Text
-                        style={[
-                          styles.foodPinTitle,
-                          isSelected && styles.foodPinTitleActive,
-                        ]}
-                        numberOfLines={1}
+                        onPress={() => {
+                          setActiveItemIndex(idx);
+                          setShowDisambiguation(false);
+                        }}
+                        activeOpacity={0.85}
                       >
-                        {idx === 0 ? '🍗' : '🥗'} {item.foodName}
-                      </Text>
-                      <View
-                        style={[
-                          styles.foodPinGramPill,
-                          isSelected && { backgroundColor: 'rgba(255,255,255,0.25)' },
-                        ]}
-                      >
-                        <Text style={styles.foodPinGramText}>{item.currentGrams}g</Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
+                        <View
+                          style={[
+                            styles.foodPinDot,
+                            isSelected && { backgroundColor: '#FFFFFF' },
+                          ]}
+                        />
+                        <Text
+                          style={[
+                            styles.foodPinTitle,
+                            isSelected && styles.foodPinTitleActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {idx === 0 ? '🍗' : '🥗'} {item.foodName}
+                        </Text>
+                        <View
+                          style={[
+                            styles.foodPinGramPill,
+                            isSelected && { backgroundColor: 'rgba(255,255,255,0.25)' },
+                          ]}
+                        >
+                          <Text style={styles.foodPinGramText}>{item.currentGrams}g</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
               </View>
             )}
 
-            {/* Multi-Item Plate Tabs (Allows adjusting individual items) */}
+            {/* Multi-Item Plate Tabs (Horizontal ScrollView prevents letter-by-letter squashing on breakfast plates) */}
             {plateItems.length > 1 && (
               <View style={styles.plateItemsSection}>
                 <Text style={styles.sectionSmallTitle}>
                   TABAĞINIZDAKİ YEMEKLER ({plateItems.length})
                 </Text>
-                <View style={styles.plateTabsRow}>
+                <ScrollView
+                  horizontal={true}
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.plateTabsRow}
+                >
                   {plateItems.map((item, idx) => {
                     const isSelected = idx === activeItemIndex;
                     return (
@@ -480,13 +490,14 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                             styles.plateTabText,
                             isSelected && styles.plateTabTextActive,
                           ]}
+                          numberOfLines={1}
                         >
-                          {idx === 0 ? '🍗' : '🥗'} {item.foodName} ({item.currentGrams}g)
+                          {idx === 0 ? '🍽️' : '🥗'} {item.foodName} ({item.currentGrams}g)
                         </Text>
                       </TouchableOpacity>
                     );
                   })}
-                </View>
+                </ScrollView>
               </View>
             )}
 
@@ -928,17 +939,21 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     plateTabsRow: {
       flexDirection: 'row',
-      gap: Spacing.xs,
+      alignItems: 'center',
+      gap: Spacing.xs + 2,
+      paddingVertical: 2,
+      paddingRight: Spacing.sm,
     },
     plateTab: {
-      flex: 1,
-      paddingVertical: Spacing.xs,
-      paddingHorizontal: Spacing.sm,
+      flexShrink: 0,
+      paddingVertical: Spacing.sm,
+      paddingHorizontal: Spacing.md,
       backgroundColor: theme.surfaceSubtle,
-      borderRadius: BorderRadius.md,
+      borderRadius: BorderRadius.full,
       borderWidth: 1.5,
       borderColor: theme.border,
       alignItems: 'center',
+      justifyContent: 'center',
     },
     plateTabActive: {
       backgroundColor: isDarkMode ? theme.primaryMuted : '#ECFDF5',

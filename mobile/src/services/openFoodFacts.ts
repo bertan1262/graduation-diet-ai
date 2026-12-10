@@ -1,4 +1,5 @@
 import { FoodItemDetection } from '../types';
+import { apiService, resolveApiBaseUrl } from './api';
 
 export interface OpenFoodFactsProduct {
   barcode: string;
@@ -53,17 +54,64 @@ export const MOCK_BARCODE_PRODUCTS: Record<string, OpenFoodFactsProduct> = {
 
 
 /**
- * Queries Open Food Facts API (v2) for barcode details with a 4-second timeout.
- * If offline, rate-limited, or not found, falls back safely to known verified foods.
+ * Queries the DietAI Backend (`POST /api/v1/nutrition/scan-code`) first so both Barcodes
+ * (EAN-13/UPC) and QR codes (GS1 Digital Link URLs & JSON nutrition payloads) are resolved,
+ * cached, and enriched with allergens server-side. Falls back cleanly to direct Open Food Facts
+ * and local Turkish catalog if offline or in mock mode.
  */
 export async function fetchProductByBarcode(barcode: string): Promise<{
   detection: FoodItemDetection;
   imageUrl?: string;
-  source: 'openfoodfacts' | 'fallback';
+  source: 'backend' | 'openfoodfacts' | 'fallback';
 }> {
   const cleanBarcode = barcode.trim();
 
-  // 1. Check local mock dictionary first if it matches
+  // 0. Try live DietAI backend endpoint first when not in mock mode
+  const cfg = apiService.getConfig();
+  if (!cfg.isMock) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const baseUrl = resolveApiBaseUrl();
+      const res = await fetch(`${baseUrl}/nutrition/scan-code`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ code: cleanBarcode }),
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.detection) {
+          return {
+            detection: {
+              ...data.detection,
+              id: `${data.detection.id}-${Date.now()}`,
+            },
+            imageUrl: data.imageUrl || undefined,
+            source: 'backend',
+          };
+        }
+      } else if (res.status === 404) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(
+          errBody?.detail ||
+            'Okutulan barkod/QR veritabanında bulunamadı. Lütfen tabağın fotoğrafını çekin veya manuel ekleyin.'
+        );
+      }
+    } catch (err: any) {
+      if (err?.message && err.message.includes('bulunamadı')) {
+        throw err;
+      }
+      console.warn('[Barcode] Backend /nutrition/scan-code unreachable, falling back locally:', err);
+    }
+  }
+
+  // 1. Check local mock dictionary if it matches
   if (MOCK_BARCODE_PRODUCTS[cleanBarcode]) {
     const mock = MOCK_BARCODE_PRODUCTS[cleanBarcode];
     return {

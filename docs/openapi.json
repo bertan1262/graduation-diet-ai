@@ -475,6 +475,91 @@
         ]
       }
     },
+    "/api/v1/nutrition/barcode/{code}": {
+      "get": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Lookup Barcode Get",
+        "description": "Looks up a product barcode (EAN-13/EAN-8/UPC) via Turkish catalog + Open Food Facts v2 with server-side caching.",
+        "operationId": "lookup_barcode_get_api_v1_nutrition_barcode__code__get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BarcodeScanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nutrition/scan-code": {
+      "post": {
+        "tags": [
+          "Nutrition"
+        ],
+        "summary": "Scan Barcode Or Qr",
+        "description": "Universal Barcode & QR Code scanner endpoint.\nAccepts numeric barcodes (EAN-13/UPC), GS1 Digital Link QR URLs, or structured JSON QR nutrition payloads.",
+        "operationId": "scan_barcode_or_qr_api_v1_nutrition_scan_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BarcodeScanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BarcodeScanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chat/message": {
       "post": {
         "tags": [
@@ -1091,6 +1176,65 @@
           "recommended_fat_g"
         ],
         "title": "BMRCalculationResponse"
+      },
+      "BarcodeScanRequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Code",
+            "description": "Raw barcode digits or QR code payload/URL"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "BarcodeScanRequest"
+      },
+      "BarcodeScanResponse": {
+        "properties": {
+          "barcode": {
+            "type": "string",
+            "title": "Barcode"
+          },
+          "resolved_code": {
+            "type": "string",
+            "title": "Resolved Code"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "imageUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imageurl"
+          },
+          "detection": {
+            "$ref": "#/components/schemas/FoodItemDetection"
+          },
+          "disclaimer": {
+            "type": "string",
+            "title": "Disclaimer",
+            "default": "Barkod/QR besin değerleri Open Food Facts ve ürün etiket verilerine dayanmaktadır; tıbbi tavsiye değildir."
+          }
+        },
+        "type": "object",
+        "required": [
+          "barcode",
+          "resolved_code",
+          "source",
+          "detection"
+        ],
+        "title": "BarcodeScanResponse"
       },
       "CaloriePresetInfo": {
         "properties": {

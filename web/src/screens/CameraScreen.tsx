@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, Camera, CheckCircle2, Image as ImageIcon, Loader2, PlusCircle } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, Image as ImageIcon, Loader2, PlusCircle, QrCode, Search } from 'lucide-react';
 import { api } from '../api/client';
-import type { RecognitionResponse } from '../api/types';
+import type { BarcodeScanResponse, RecognitionResponse } from '../api/types';
 import { useApp } from '../context/AppContext';
 
 async function compressImageToBase64(file: File, maxDim = 1024): Promise<{ dataUrl: string; cleanBase64: string }> {
@@ -37,13 +37,50 @@ export const CameraScreen: React.FC = () => {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
+  const [mode, setMode] = useState<'photo' | 'barcode'>('photo');
   const [mealType, setMealType] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>('lunch');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [result, setResult] = useState<RecognitionResponse | null>(null);
+  const [barcodeInput, setBarcodeInput] = useState<string>('');
+  const [barcodeResult, setBarcodeResult] = useState<BarcodeScanResponse | null>(null);
+  const [scanningCode, setScanningCode] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [loggedSuccess, setLoggedSuccess] = useState<boolean>(false);
+
+  const handleScanCode = async (overrideCode?: string) => {
+    const code = (overrideCode ?? barcodeInput).trim();
+    if (!code) return;
+    if (overrideCode) setBarcodeInput(overrideCode);
+    setScanningCode(true);
+    setError(null);
+    setBarcodeResult(null);
+    setLoggedSuccess(false);
+    try {
+      const res = await api.scanCode(code);
+      setBarcodeResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Barkod/QR çözümlenemedi.');
+    } finally {
+      setScanningCode(false);
+    }
+  };
+
+  const handleLogBarcode = () => {
+    if (!barcodeResult) return;
+    const d = barcodeResult.detection;
+    addLoggedMeal({
+      name: d.foodName,
+      mealType,
+      portionGrams: Math.round(d.portionGrams),
+      calories: Math.round(d.nutrition.calories),
+      proteinGrams: Math.round(d.nutrition.proteinGrams),
+      carbsGrams: Math.round(d.nutrition.carbsGrams),
+      fatGrams: Math.round(d.nutrition.fatGrams),
+    });
+    setLoggedSuccess(true);
+  };
 
   const handleFileSelected = async (file?: File) => {
     if (!file) return;
@@ -92,6 +129,157 @@ export const CameraScreen: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-6">
+      {/* Mode Switcher matching mobile CameraScreen (AI Photo vs Barcode/QR) */}
+      <div className="grid grid-cols-2 p-1 rounded-2xl bg-slate-200/70 dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E]">
+        <button
+          onClick={() => {
+            setMode('photo');
+            setError(null);
+          }}
+          className={`py-2 rounded-xl text-xs font-extrabold transition ${
+            mode === 'photo' ? 'bg-emerald-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
+          }`}
+        >
+          📸 AI Tabak Fotoğrafı
+        </button>
+        <button
+          onClick={() => {
+            setMode('barcode');
+            setError(null);
+          }}
+          className={`py-2 rounded-xl text-xs font-extrabold transition ${
+            mode === 'barcode' ? 'bg-emerald-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400'
+          }`}
+        >
+          🏷️ Barkod & QR Tarayıcı
+        </button>
+      </div>
+
+      {mode === 'barcode' ? (
+        <div className="space-y-4">
+          <div className="rounded-3xl bg-white dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E] p-4 space-y-3">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-emerald-500" />
+              <div>
+                <h2 className="text-sm font-extrabold">Barkod & QR Besin Sorgulama</h2>
+                <p className="text-[11px] text-slate-500">
+                  `POST /api/v1/nutrition/scan-code` (EAN-13, UPC, GS1 QR URL ve JSON QR destekli)
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleScanCode();
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={barcodeInput}
+                onChange={(e) => setBarcodeInput(e.target.value)}
+                placeholder="Barkod (8690637012345), GS1 QR URL veya JSON QR yapıştırın"
+                className="flex-1 rounded-xl border border-slate-200 dark:border-[#27354E] bg-slate-50 dark:bg-[#1E293B] px-3 py-2 text-xs font-mono"
+              />
+              <button
+                type="submit"
+                disabled={scanningCode || !barcodeInput.trim()}
+                className="px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs font-extrabold hover:bg-emerald-600 disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {scanningCode ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                Sorgula
+              </button>
+            </form>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: '🥛 Sütaş Protein (8690637012345)', code: '8690637012345' },
+                { label: '🍫 Züber Bar (8690504123456)', code: '8690504123456' },
+                { label: '🌾 Eti Lifalif (8690574001234)', code: '8690574001234' },
+                { label: '🔗 GS1 QR URL Testi', code: 'https://id.gs1.org/01/08690526012345' },
+              ].map((t) => (
+                <button
+                  key={t.label}
+                  type="button"
+                  onClick={() => void handleScanCode(t.code)}
+                  className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-[#1E293B] text-[11px] font-semibold hover:bg-emerald-500 hover:text-white transition"
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {error && (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-500 font-semibold">
+                ⚠️ {error}
+              </div>
+            )}
+          </div>
+
+          {barcodeResult && (
+            <div className="rounded-3xl bg-white dark:bg-[#151D2F] border border-emerald-500/35 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-emerald-500">
+                    Kaynak: {barcodeResult.source} • Kod: {barcodeResult.resolved_code}
+                  </div>
+                  <h3 className="text-sm font-extrabold">{barcodeResult.detection.foodName}</h3>
+                  <p className="text-xs text-slate-500">{barcodeResult.detection.portionGrams} g porsiyon</p>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-sm font-extrabold shrink-0">
+                  {Math.round(barcodeResult.detection.nutrition.calories)} kcal
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-xl bg-blue-500/10 p-2">
+                  <div className="text-[10px] font-bold text-blue-500">Protein</div>
+                  <div className="font-extrabold">{barcodeResult.detection.nutrition.proteinGrams}g</div>
+                </div>
+                <div className="rounded-xl bg-amber-500/10 p-2">
+                  <div className="text-[10px] font-bold text-amber-500">Karb</div>
+                  <div className="font-extrabold">{barcodeResult.detection.nutrition.carbsGrams}g</div>
+                </div>
+                <div className="rounded-xl bg-pink-500/10 p-2">
+                  <div className="text-[10px] font-bold text-pink-500">Yağ</div>
+                  <div className="font-extrabold">{barcodeResult.detection.nutrition.fatGrams}g</div>
+                </div>
+              </div>
+
+              {barcodeResult.detection.allergens && barcodeResult.detection.allergens.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {barcodeResult.detection.allergens.map((a) => (
+                    <span
+                      key={a}
+                      className="px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 text-[11px] font-bold"
+                    >
+                      ⚠️ Alerjen: {a}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {loggedSuccess ? (
+                <button
+                  onClick={() => setActiveTab('dashboard')}
+                  className="w-full py-2.5 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-extrabold flex items-center justify-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> Günlüğe Eklendi — Özete Git →
+                </button>
+              ) : (
+                <button
+                  onClick={handleLogBarcode}
+                  className="w-full py-2.5 rounded-2xl bg-emerald-500 text-white text-xs font-extrabold hover:bg-emerald-600 flex items-center justify-center gap-1.5 transition"
+                >
+                  <PlusCircle className="w-4 h-4" /> Günlüğüme Ekle
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       <div className="rounded-3xl bg-white dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E] p-4 space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
@@ -271,6 +459,8 @@ export const CameraScreen: React.FC = () => {
             </button>
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   );
