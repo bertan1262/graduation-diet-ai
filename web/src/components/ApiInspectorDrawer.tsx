@@ -1,37 +1,63 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Activity, ChevronDown, ChevronRight, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export const ApiInspectorDrawer: React.FC = () => {
   const { inspectorOpen, setInspectorOpen, telemetry, clearTelemetry, apiBaseUrl } = useApp();
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (inspectorOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!inspectorOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [inspectorOpen]);
 
   if (!inspectorOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
-      <div className="w-full max-w-lg h-full bg-white dark:bg-[#0B0F19] border-l border-slate-200 dark:border-[#27354E] flex flex-col shadow-2xl">
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="api-inspector-title"
+      onCancel={(e) => {
+        e.preventDefault();
+        setInspectorOpen(false);
+      }}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) setInspectorOpen(false);
+      }}
+      className="fixed inset-0 m-0 ml-auto h-dvh max-h-dvh w-full max-w-lg bg-transparent p-0 backdrop:bg-slate-950/50 backdrop:backdrop-blur-xs"
+    >
+      <div className="w-full h-full bg-white dark:bg-[#0B0F19] border-l border-slate-200 dark:border-[#27354E] flex flex-col shadow-2xl">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-[#27354E]">
           <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-emerald-500" />
+            <Activity className="w-4 h-4 text-emerald-500" aria-hidden="true" />
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-50">Canlı API İnceleyici</h3>
+              <h3 id="api-inspector-title" className="text-sm font-bold text-slate-900 dark:text-slate-50">Canlı API İnceleyici</h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{apiBaseUrl}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={clearTelemetry}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              aria-label="Logları temizle"
+              className="p-2 rounded-lg text-slate-500 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               title="Logları temizle"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>
             <button
+              type="button"
               onClick={() => setInspectorOpen(false)}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              aria-label="API İnceleyiciyi kapat"
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -110,6 +136,6 @@ export const ApiInspectorDrawer: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };

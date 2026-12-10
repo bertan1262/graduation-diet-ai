@@ -257,7 +257,8 @@ export const ProfileScreen: React.FC = () => {
     else if (a <= 34) idealBmi = 22;
     else if (a <= 44) idealBmi = 23;
     else if (a <= 54) idealBmi = 24;
-    else idealBmi = 25;
+    else if (a <= 64) idealBmi = 25;
+    else idealBmi = 26;
     const idealW = parseFloat((idealBmi * heightM * heightM).toFixed(1));
     const idealBmr = Math.round(
       isMale

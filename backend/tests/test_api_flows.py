@@ -291,6 +291,10 @@ def test_photo_analysis_calls_ai_service_and_validates_base64(
 
 
 def test_ai_service_down_falls_back_cleanly(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AI_MOCK_FALLBACK", True)
+
     async def fail_chat(payload: Dict[str, Any]) -> ChatCompletion:
         raise AIServiceError("connection refused")
 
@@ -357,6 +361,10 @@ def test_diet_app_catalog_exchanges_distribution_and_chat_tools(
     assert len(dist["slots"]) == 6
 
     # 4. Polish menu & extract profile (test deterministic fallback when AI is unreachable)
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AI_MOCK_FALLBACK", True)
+
     async def fail_ai(payload: Dict[str, Any]) -> ChatCompletion:
         raise AIServiceError("offline")
 
@@ -555,6 +563,7 @@ def test_meal_logging_crud_and_user_isolation(client: TestClient):
     t1 = today1.json()
     assert len(t1["meals"]) == 2
     assert t1["meals"][0]["id"] == m2["id"]
+    assert t1["meals"][0]["name"] == "Türk Kahvaltı Tabağı"
     assert t1["meals"][1]["id"] == m1["id"]
     assert t1["meals"][1]["name"] == "Yoğurtlu Mantı"
     assert t1["totals"]["calories"] == 758.0
@@ -672,6 +681,10 @@ def test_photo_analysis_plate_name_ingredients_and_demo_fallback(
     assert sum(x["grams"] for x in ing) == 250.0
 
     # Demo fallback when AI service is down also includes plateName & ingredients
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AI_MOCK_FALLBACK", True)
+
     async def fail_detect(payload: Dict[str, Any], request_id: str = "") -> Dict[str, Any]:
         raise AIServiceError("offline")
 
@@ -749,3 +762,18 @@ def test_chat_suggested_meal_extraction_message_and_stream(
         "carbsGrams": 15.0,
         "fatGrams": 18.0,
     }
+
+
+def test_ai_service_down_returns_503_when_mock_fallback_disabled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AI_MOCK_FALLBACK", False)
+
+    async def fail_chat(payload: Dict[str, Any]) -> ChatCompletion:
+        raise AIServiceError("connection refused")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fail_chat)
+    res = client.post("/api/v1/chat/message", json={"message": "Merhaba"})
+    assert res.status_code == 503

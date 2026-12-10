@@ -5,10 +5,15 @@ services:
     restart: always
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgrespassword}
       POSTGRES_DB: diet_ai_db
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d diet_ai_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - pgdata:/var/lib/postgresql/data
 
@@ -17,7 +22,12 @@ services:
     container_name: diet_ai_mongodb
     restart: always
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     volumes:
       - mongodata:/data/db
 
@@ -28,19 +38,32 @@ services:
     container_name: diet_ai_backend
     restart: on-failure
     environment:
-      DATABASE_URL: postgresql://postgres:postgrespassword@postgres:5432/diet_ai_db
+      ENV: ${ENV:-development}
+      SECRET_KEY: ${SECRET_KEY:-temporary-dev-secret-key-change-in-production}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgrespassword}@postgres:5432/diet_ai_db
       MONGODB_URL: mongodb://mongodb:27017
       MONGODB_DB_NAME: diet_ai_nosql
       AI_SERVICE_URL: http://ai-service:8001
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
+      AI_MAX_TOKENS: ${AI_MAX_TOKENS:-2048}
+      AI_MOCK_FALLBACK: ${AI_MOCK_FALLBACK:-false}
       PORT: 8000
     ports:
       - "8000:8000"
     volumes:
       - ./web/dist:/web/dist:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     depends_on:
-      - postgres
-      - mongodb
-      - ai-service
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
 
   ai-service:
     build:
@@ -56,8 +79,15 @@ services:
       API_KEY: ${API_KEY:-}
       CHAT_MODEL: ${CHAT_MODEL:-auto}
       VISION_MODEL: ${VISION_MODEL:-auto}
+      MAX_TOKENS: ${AI_MAX_TOKENS:-2048}
+      AI_INTERNAL_TOKEN: ${AI_INTERNAL_TOKEN:-}
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
 volumes:
   pgdata:

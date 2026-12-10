@@ -22,6 +22,10 @@ logger = logging.getLogger("dietai.startup")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.SECRET_KEY == "temporary-dev-secret-key-change-in-production":
+        if settings.ENV.lower() in ("prod", "production"):
+            raise RuntimeError("SECRET_KEY must be set to a strong secret in production")
+        logger.warning("Using default development SECRET_KEY; set SECRET_KEY in production.")
     try:
         init_postgres_db()
         logger.info("PostgreSQL tables ready")
@@ -73,7 +77,7 @@ if (_WEB_DIST_DIR / "index.html").is_file():
     @app.get("/app", include_in_schema=False)
     def serve_web_app(full_path: str = ""):
         candidate = (_WEB_DIST_DIR / full_path).resolve()
-        if full_path and candidate.is_file() and str(candidate).startswith(str(_WEB_DIST_DIR.resolve())):
+        if full_path and candidate.is_file() and candidate.is_relative_to(_WEB_DIST_DIR.resolve()):
             return FileResponse(candidate)
         return FileResponse(_WEB_DIST_DIR / "index.html")
 

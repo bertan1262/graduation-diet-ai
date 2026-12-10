@@ -674,8 +674,27 @@
           "Nutrition"
         ],
         "summary": "Get Today Meals",
-        "description": "Returns today's UTC meal logs for the authenticated user (newest first) along with daily macro totals.",
+        "description": "Returns today's meal logs for the authenticated user (newest first) along with daily macro totals.",
         "operationId": "get_today_meals_api_v1_nutrition_meals_today_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tz_offset_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 840,
+              "minimum": -720,
+              "default": 0,
+              "title": "Tz Offset Minutes"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -686,13 +705,18 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/nutrition/meals/{meal_id}": {
@@ -3503,10 +3527,14 @@
         "properties": {
           "name": {
             "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
             "title": "Name"
           },
           "portionGrams": {
             "type": "number",
+            "maximum": 5000.0,
+            "minimum": 0.0,
             "title": "Portiongrams"
           },
           "mealType": {
@@ -3521,24 +3549,34 @@
           },
           "calories": {
             "type": "number",
+            "maximum": 10000.0,
+            "minimum": 0.0,
             "title": "Calories"
           },
           "proteinGrams": {
             "type": "number",
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Proteingrams"
           },
           "carbsGrams": {
             "type": "number",
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Carbsgrams"
           },
           "fatGrams": {
             "type": "number",
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Fatgrams"
           },
           "fiberGrams": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 500.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -3549,7 +3587,9 @@
           "sugarGrams": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 1000.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -3560,7 +3600,9 @@
           "sodiumMg": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "maximum": 50000.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"

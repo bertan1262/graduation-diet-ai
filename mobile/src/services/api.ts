@@ -142,40 +142,50 @@ async function fetchWithTimeout(
   }
 }
 
+let refreshPromise: Promise<boolean> | null = null;
+let activeChatSessionId: string | null = null;
+
 /**
  * Rotates the access token using the hardware-stored refresh token.
- * Returns true on success; clears the stale session on any failure.
+ * Deduplicates concurrent callers and preserves session on transient network errors.
  */
 async function tryRefreshSession(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
   const refreshToken = await secureStorage.getRefreshToken();
   if (!refreshToken) return false;
-  try {
-    const baseUrl = resolveApiBaseUrl();
-    const res = await fetchWithTimeout(
-      `${baseUrl}/auth/refresh`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      },
-      6000
-    );
-    if (res.ok) {
-      const data = await res.json();
-      if (data && typeof data.access_token === 'string') {
-        await secureStorage.setAuthToken(data.access_token);
-        if (data.refresh_token) {
-          await secureStorage.setRefreshToken(data.refresh_token);
+  refreshPromise = (async () => {
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await fetchWithTimeout(
+        `${baseUrl}/auth/refresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        },
+        6000
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.access_token === 'string') {
+          await secureStorage.setAuthToken(data.access_token);
+          if (data.refresh_token) {
+            await secureStorage.setRefreshToken(data.refresh_token);
+          }
+          return true;
         }
-        return true;
       }
+      if (res.status === 401 || res.status === 403) {
+        await secureStorage.clearAuthToken();
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
     }
-    await secureStorage.clearAuthToken();
-    return false;
-  } catch {
-    await secureStorage.clearAuthToken();
-    return false;
-  }
+  })();
+  return refreshPromise;
 }
 
 /**
@@ -498,7 +508,11 @@ export const apiService = {
         `${baseUrl}/chat/message`,
         {
           method: 'POST',
-          body: JSON.stringify({ message: messageText, user_context: context }),
+          body: JSON.stringify({
+            message: messageText,
+            user_context: context,
+            ...(activeChatSessionId ? { session_id: activeChatSessionId } : {}),
+          }),
         },
         120000
       );
@@ -506,7 +520,8 @@ export const apiService = {
       if (!response.ok) {
         throw new Error(`Chat API error: ${response.status}`);
       }
-      const data: ChatMessage = await response.json();
+      const data: ChatMessage & { session_id?: string } = await response.json();
+      if (data.session_id) activeChatSessionId = data.session_id;
       const isWarning = Boolean(
         data.isMedicalWarning || data.safety_flag_triggered || medicalTriggered
       );
@@ -540,105 +555,130 @@ export const apiService = {
     }
 
     const baseUrl = resolveApiBaseUrl();
-    const headers = await buildRequestHeaders();
 
-    return new Promise<ChatMessage>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', `${baseUrl}/chat/stream`, true);
-      xhr.timeout = 120000;
-      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+    const runXhrStream = async (allowRetry: boolean): Promise<ChatMessage> => {
+      const headers = await buildRequestHeaders();
+      return new Promise<ChatMessage>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${baseUrl}/chat/stream`, true);
+        xhr.timeout = 120000;
+        Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
-      let seenLength = 0;
-      let sseBuffer = '';
-      let accumulated = '';
-      let finalId = `assistant-${Date.now()}`;
-      let finalWarning = medicalTriggered;
-      let finalSuggestedMeal: SuggestedMealAction | undefined;
-      let streamError: string | null = null;
+        let seenLength = 0;
+        let sseBuffer = '';
+        let accumulated = '';
+        let finalId = `assistant-${Date.now()}`;
+        let finalWarning = medicalTriggered;
+        let finalSuggestedMeal: SuggestedMealAction | undefined;
+        let streamError: string | null = null;
 
-      const processChunk = (rawChunk: string) => {
-        sseBuffer += rawChunk;
-        const lines = sseBuffer.split('\n');
-        sseBuffer = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr || payloadStr === '[DONE]') continue;
-          try {
-            const evt = JSON.parse(payloadStr);
-            if (evt.error) {
-              streamError = String(evt.error);
-            }
-            if (typeof evt.delta === 'string' && evt.delta.length > 0) {
-              accumulated += evt.delta;
-              onDelta(accumulated);
-            }
-            if (evt.done) {
-              if (evt.id) finalId = String(evt.id);
-              if (evt.isMedicalWarning || evt.safety_flag_triggered) {
-                finalWarning = true;
+        const processChunk = (rawChunk: string) => {
+          sseBuffer += rawChunk;
+          const lines = sseBuffer.split('\n');
+          sseBuffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const payloadStr = line.slice(5).trim();
+            if (!payloadStr || payloadStr === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(payloadStr);
+              if (evt.error) {
+                streamError = String(evt.error);
               }
-              const parsedMeal = normalizeSuggestedMeal(evt.suggestedMeal ?? evt.suggested_meal);
-              if (parsedMeal) {
-                finalSuggestedMeal = parsedMeal;
+              if (evt.session_id) {
+                activeChatSessionId = String(evt.session_id);
               }
+              if (typeof evt.delta === 'string' && evt.delta.length > 0) {
+                accumulated += evt.delta;
+                onDelta(accumulated);
+              }
+              if (evt.done) {
+                if (evt.id) finalId = String(evt.id);
+                if (evt.isMedicalWarning || evt.safety_flag_triggered) {
+                  finalWarning = true;
+                }
+                const parsedMeal = normalizeSuggestedMeal(evt.suggestedMeal ?? evt.suggested_meal);
+                if (parsedMeal) {
+                  finalSuggestedMeal = parsedMeal;
+                }
+              }
+            } catch {
+              // ignore partial JSON line
             }
-          } catch {
-            // ignore partial JSON line
           }
-        }
-      };
+        };
 
-      xhr.onprogress = () => {
-        const nextText = xhr.responseText || '';
-        if (nextText.length > seenLength) {
-          const chunk = nextText.slice(seenLength);
-          seenLength = nextText.length;
-          processChunk(chunk);
-        }
-      };
+        xhr.onprogress = () => {
+          const nextText = xhr.responseText || '';
+          if (nextText.length > seenLength) {
+            const chunk = nextText.slice(seenLength);
+            seenLength = nextText.length;
+            processChunk(chunk);
+          }
+        };
 
-      xhr.onload = () => {
-        const nextText = xhr.responseText || '';
-        if (nextText.length > seenLength) {
-          processChunk(nextText.slice(seenLength));
-        }
-        if (sseBuffer.trim()) {
-          processChunk('\n');
-        }
+        xhr.onload = () => {
+          const nextText = xhr.responseText || '';
+          if (nextText.length > seenLength) {
+            processChunk(nextText.slice(seenLength));
+          }
+          if (sseBuffer.trim()) {
+            processChunk('\n');
+          }
 
-        if (xhr.status === 404) {
-          // Older backend without /chat/stream -> fall back cleanly to /chat/message
-          this.sendChatMessage(messageText, context)
-            .then((res) => {
-              onDelta(res.content);
-              resolve(res);
-            })
-            .catch(reject);
-          return;
-        }
+          if (xhr.status === 401 && allowRetry) {
+            tryRefreshSession()
+              .then((refreshed) => {
+                if (refreshed) {
+                  runXhrStream(false).then(resolve).catch(reject);
+                } else {
+                  reject(new Error('Chat stream error: HTTP 401'));
+                }
+              })
+              .catch(() => reject(new Error('Chat stream error: HTTP 401')));
+            return;
+          }
 
-        if (xhr.status >= 200 && xhr.status < 300 && !streamError && accumulated.trim()) {
-          resolve({
-            id: finalId,
-            sender: 'assistant',
-            content: accumulated.trim(),
-            timestamp: new Date().toISOString(),
-            isMedicalWarning: finalWarning,
-            safety_flag_triggered: finalWarning,
-            suggestedMeal: finalSuggestedMeal,
-          });
-        } else {
-          reject(new Error(streamError || `Chat stream error: HTTP ${xhr.status}`));
-        }
-      };
+          if (xhr.status === 404) {
+            this.sendChatMessage(messageText, context)
+              .then((res) => {
+                onDelta(res.content);
+                resolve(res);
+              })
+              .catch(reject);
+            return;
+          }
 
-      xhr.onerror = () => reject(new Error('Network error during chat stream'));
-      xhr.ontimeout = () => reject(new Error('Chat stream timed out'));
+          if (xhr.status >= 200 && xhr.status < 300 && !streamError && accumulated.trim()) {
+            resolve({
+              id: finalId,
+              sender: 'assistant',
+              content: accumulated.trim(),
+              timestamp: new Date().toISOString(),
+              isMedicalWarning: finalWarning,
+              safety_flag_triggered: finalWarning,
+              suggestedMeal: finalSuggestedMeal,
+            });
+          } else {
+            reject(new Error(streamError || `Chat stream error: HTTP ${xhr.status}`));
+          }
+        };
 
-      xhr.send(JSON.stringify({ message: messageText, user_context: context }));
-    });
+        xhr.onerror = () => reject(new Error('Network error during chat stream'));
+        xhr.ontimeout = () => reject(new Error('Chat stream timed out'));
+
+        xhr.send(
+          JSON.stringify({
+            message: messageText,
+            user_context: context,
+            ...(activeChatSessionId ? { session_id: activeChatSessionId } : {}),
+          })
+        );
+      });
+    };
+
+    return runXhrStream(true);
   },
 
   /**

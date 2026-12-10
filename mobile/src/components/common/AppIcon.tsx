@@ -25,8 +25,6 @@ export type AppIconName =
   | 'alert'
   | 'layers'
   | 'leaf'
-  | 'chevronDown'
-  | 'chevronUp'
   | 'x';
 
 export interface AppIconProps {
@@ -282,12 +280,6 @@ export const AppIcon: React.FC<AppIconProps> = ({
             <Path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" {...strokeProps} />
           </>
         );
-
-      case 'chevronDown':
-        return <Polyline points="6 9 12 15 18 9" {...strokeProps} />;
-
-      case 'chevronUp':
-        return <Polyline points="18 15 12 9 6 15" {...strokeProps} />;
 
       case 'x':
         return (

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 from sqlalchemy import DateTime, Float, ForeignKey, Integer, String # type: ignore
 from sqlalchemy.orm import Mapped, mapped_column, relationship # type: ignore
 from app.models.database import Base
@@ -24,6 +24,7 @@ class MealLog(Base):
         Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     meal_type: Mapped[str] = mapped_column(String(32), default="general", nullable=False)
+    name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 
     # Aggregated meal macros
     total_calories: Mapped[float] = mapped_column(Float, nullable=False)

@@ -8,7 +8,9 @@ Supports:
   4. In-memory TTL cache to avoid repeated external API calls
 """
 
+from collections import OrderedDict
 import json
+import math
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -89,8 +91,27 @@ _ALLERGEN_MAP: Dict[str, str] = {
 }
 
 _CACHE_TTL_SECONDS = 3600
-_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_search_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_MAX_CACHE_ENTRIES = 1024
+_cache: OrderedDict[str, Tuple[float, Dict[str, Any]]] = OrderedDict()
+_search_cache: OrderedDict[str, Tuple[float, List[Dict[str, Any]]]] = OrderedDict()
+
+
+def _cache_get(store: OrderedDict[str, Tuple[float, Any]], key: str, now: float) -> Optional[Any]:
+    entry = store.get(key)
+    if not entry:
+        return None
+    if (now - entry[0]) >= _CACHE_TTL_SECONDS:
+        store.pop(key, None)
+        return None
+    store.move_to_end(key)
+    return entry[1]
+
+
+def _cache_set(store: OrderedDict[str, Tuple[float, Any]], key: str, value: Any, now: float) -> None:
+    store[key] = (now, value)
+    store.move_to_end(key)
+    while len(store) > _MAX_CACHE_ENTRIES:
+        store.popitem(last=False)
 
 _GS1_GTIN_RE = re.compile(r"/01/0?(\d{8,13})(?:[/?#]|$)")
 _DIGITS_BARCODE_RE = re.compile(r"(?<!\d)(\d{8,14})(?!\d)")
@@ -345,15 +366,15 @@ async def lookup_barcode_or_qr(raw_code: str) -> Dict[str, Any]:
 
     # 3. In-memory TTL cache
     now = time.monotonic()
-    cached = _cache.get(resolved)
-    if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
-        return {**cached[1], "barcode": cleaned, "source": "cache"}
+    cached = _cache_get(_cache, resolved, now)
+    if cached is not None:
+        return {**cached, "barcode": cleaned, "source": "cache"}
 
     # 4. Live Open Food Facts lookup (numeric barcodes only)
     if resolved.isdigit() and 8 <= len(resolved) <= 14:
         off_product = await fetch_openfoodfacts_product(resolved)
         if off_product is not None:
-            _cache[resolved] = (now, off_product)
+            _cache_set(_cache, resolved, off_product, now)
             return {**off_product, "barcode": cleaned}
 
     raise BarcodeNotFoundError(
@@ -365,13 +386,13 @@ async def lookup_barcode_or_qr(raw_code: str) -> Dict[str, Any]:
 def _per100_num(nutriments: Dict[str, Any], key_base: str) -> float:
     for key in (f"{key_base}_100g", key_base):
         val = nutriments.get(key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
             return round(max(0.0, float(val)), 1)
     return 0.0
 
 
-async def fetch_openfoodfacts_search(query: str, limit: int = 10) -> List[Dict[str, Any]]:
-    """Queries Open Food Facts search API with a 5s timeout and normalizes hits to per-100g records."""
+async def fetch_openfoodfacts_search(query: str, limit: int = 10) -> Optional[List[Dict[str, Any]]]:
+    """Queries Open Food Facts search API with a 5s timeout. Returns None on transient errors."""
     params = {
         "search_terms": query,
         "search_simple": 1,
@@ -389,10 +410,10 @@ async def fetch_openfoodfacts_search(query: str, limit: int = 10) -> List[Dict[s
                 headers=headers,
             )
             if resp.status_code != 200:
-                return []
+                return None
             data = resp.json()
     except (httpx.HTTPError, ValueError):
-        return []
+        return None
 
     products = data.get("products") if isinstance(data, dict) else None
     if not isinstance(products, list):
@@ -487,12 +508,16 @@ async def search_foods(query: str, limit: int = 10) -> List[Dict[str, Any]]:
         return local_matches
 
     now = time.monotonic()
-    cached = _search_cache.get(q_norm)
-    if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
-        off_items = cached[1]
+    cached = _cache_get(_search_cache, q_norm, now)
+    if cached is not None:
+        off_items = cached
     else:
-        off_items = await fetch_openfoodfacts_search(q_clean, limit=capped_limit)
-        _search_cache[q_norm] = (now, off_items)
+        fetched = await fetch_openfoodfacts_search(q_clean, limit=capped_limit)
+        if fetched is not None:
+            _cache_set(_search_cache, q_norm, fetched, now)
+            off_items = fetched
+        else:
+            off_items = []
 
     seen_names = {_norm_tr(item["name"]) for item in local_matches}
     combined_results = list(local_matches)

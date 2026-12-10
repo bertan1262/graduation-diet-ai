@@ -104,14 +104,6 @@ export interface CustomRecipe {
   totalGrams: number;
 }
 
-export interface ProgressPhotoEntry {
-  id: string;
-  dateStr: string;
-  weightKg: number;
-  imageUri: string;
-  label: string;
-}
-
 export interface WeeklyWeightEntry {
   id: string;
   dateStr: string;

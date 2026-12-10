@@ -334,6 +334,7 @@ async def stream_chat_message(
                     yield f"data: {json.dumps({'delta': to_emit, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
         except ai_client.AIServiceError as exc:
             logger.warning("AI chat stream failed [%s]: %s", request_id, exc)
+            ai_available = False
             if not raw_chunks:
                 if not settings.AI_MOCK_FALLBACK:
                     yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
@@ -341,9 +342,10 @@ async def stream_chat_message(
                 fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
                 raw_chunks.append(fallback)
                 model_name = "offline-fallback"
-                ai_available = False
                 emitted_any = True
                 yield f"data: {json.dumps({'delta': fallback, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+            else:
+                yield f"data: {json.dumps({'error': 'AI stream interrupted'}, ensure_ascii=False)}\n\n"
 
         if not suppressing and pending:
             emitted_any = True
@@ -549,7 +551,7 @@ async def extract_profile_from_text(
                         continue
                     merged[key] = val
             return ExtractProfileResponse(**merged, model=completion.model, ai_available=True)
-    except ai_client.AIServiceError as exc:
+    except (ai_client.AIServiceError, Exception) as exc:
         logger.warning("AI profile extract failed [%s]: %s", request_id, exc)
 
     return ExtractProfileResponse(**deterministic, model="regex-fallback", ai_available=False)

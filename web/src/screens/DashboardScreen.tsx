@@ -316,10 +316,11 @@ export const DashboardScreen: React.FC = () => {
           </select>
           <button
             type="submit"
+            aria-label="Hızlı öğün ekle"
             className="col-span-2 rounded-xl bg-emerald-500 text-white font-bold flex items-center justify-center hover:bg-emerald-600 transition"
             title="Ekle"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4" aria-hidden="true" />
           </button>
         </form>
 
@@ -338,10 +339,12 @@ export const DashboardScreen: React.FC = () => {
               <div className="flex items-center gap-2 shrink-0">
                 <span className="text-xs font-extrabold text-amber-500">{meal.calories} kcal</span>
                 <button
+                  type="button"
                   onClick={() => removeLoggedMeal(meal.id)}
-                  className="p-1 text-slate-400 hover:text-rose-500 transition"
+                  aria-label={`${meal.name} öğününü sil`}
+                  className="p-2 text-slate-400 hover:text-rose-500 transition"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
             </div>

@@ -158,6 +158,17 @@ export const CameraScreen: React.FC = () => {
       proteinGrams: Math.round(result.totalNutrition.proteinGrams),
       carbsGrams: Math.round(result.totalNutrition.carbsGrams),
       fatGrams: Math.round(result.totalNutrition.fatGrams),
+      fiberGrams: Math.round((result.totalNutrition.fiberGrams ?? 0) * 10) / 10,
+      items: result.detectedFoods.map((f) => ({
+        food_name: f.foodName,
+        portion_grams: f.portionGrams,
+        confidence_score: f.confidenceScore,
+        calories: f.nutrition.calories,
+        protein_grams: f.nutrition.proteinGrams,
+        carbs_grams: f.nutrition.carbsGrams,
+        fat_grams: f.nutrition.fatGrams,
+        fiber_grams: f.nutrition.fiberGrams ?? 0,
+      })),
     });
     setLoggedSuccess(true);
   };
@@ -341,15 +352,25 @@ export const CameraScreen: React.FC = () => {
           type="file"
           accept="image/*"
           capture="environment"
+          aria-label="Kamera ile fotoğraf çek"
           className="hidden"
-          onChange={(e) => void handleFileSelected(e.target.files?.[0])}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            void handleFileSelected(file);
+          }}
         />
         <input
           ref={galleryInputRef}
           type="file"
           accept="image/*"
+          aria-label="Galeriden fotoğraf seç"
           className="hidden"
-          onChange={(e) => void handleFileSelected(e.target.files?.[0])}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            void handleFileSelected(file);
+          }}
         />
 
         {/* Preview Frame */}

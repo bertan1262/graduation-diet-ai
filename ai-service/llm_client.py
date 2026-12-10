@@ -23,6 +23,65 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _THINK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>[\s\S]*$", re.IGNORECASE)
+_OPEN_TAG = "<think>"
+_CLOSE_TAG = "</think>"
+
+
+class _ThinkStreamFilter:
+    """Stateful streaming filter stripping <think>...</think> across chunk boundaries."""
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, chunk: str) -> str:
+        self._buf += chunk
+        out_parts: List[str] = []
+        while self._buf:
+            lower = self._buf.lower()
+            if self._in_think:
+                idx = lower.find(_CLOSE_TAG)
+                if idx != -1:
+                    self._buf = self._buf[idx + len(_CLOSE_TAG):]
+                    self._in_think = False
+                    continue
+                keep = min(len(self._buf), len(_CLOSE_TAG) - 1)
+                self._buf = self._buf[-keep:] if keep else ""
+                break
+            else:
+                idx = lower.find(_OPEN_TAG)
+                if idx != -1:
+                    if idx > 0:
+                        out_parts.append(self._buf[:idx])
+                    self._buf = self._buf[idx + len(_OPEN_TAG):]
+                    self._in_think = True
+                    continue
+                keep = self._pending_prefix_len(lower, _OPEN_TAG)
+                if keep:
+                    if len(self._buf) > keep:
+                        out_parts.append(self._buf[:-keep])
+                        self._buf = self._buf[-keep:]
+                    break
+                out_parts.append(self._buf)
+                self._buf = ""
+        return "".join(out_parts)
+
+    def flush(self) -> str:
+        if self._in_think:
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        return rem
+
+    @staticmethod
+    def _pending_prefix_len(text: str, tag: str) -> int:
+        max_k = min(len(text), len(tag) - 1)
+        for k in range(max_k, 0, -1):
+            if text.endswith(tag[:k]):
+                return k
+        return 0
 
 
 def normalize_base_api_url(raw: Optional[str]) -> str:
@@ -72,7 +131,9 @@ def get_configured_vision_model() -> str:
 
 
 def strip_think_tags(text: str) -> str:
-    return _THINK_RE.sub("", text or "").strip()
+    cleaned = _THINK_RE.sub("", text or "")
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def _build_headers(api_key: Optional[str]) -> Dict[str, str]:
@@ -144,10 +205,6 @@ def _extract_choice_content(data: Dict[str, Any]) -> str:
     content = strip_think_tags(str(msg.get("content") or ""))
     if content:
         return content
-    # Fallback if a thinking model spent tokens in reasoning_content
-    reasoning = strip_think_tags(str(msg.get("reasoning_content") or ""))
-    if reasoning:
-        return reasoning
     raise RuntimeError("LLM server returned empty message content")
 
 
@@ -219,7 +276,7 @@ async def chat_completion_stream_async(
                     continue
                 resp.raise_for_status()
 
-                in_think = False
+                think_filter = _ThinkStreamFilter()
                 used_model = active_model
                 async for line in resp.aiter_lines():
                     if not line:
@@ -244,25 +301,12 @@ async def chat_completion_stream_async(
                     if not isinstance(text, str) or not text:
                         continue
 
-                    # Suppress <think>...</think> blocks if emitted by a reasoning model
-                    out = text
-                    if "<think>" in out:
-                        before, _, after = out.partition("<think>")
-                        in_think = True
-                        if "</think>" in after:
-                            _, _, rest = after.partition("</think>")
-                            in_think = False
-                            out = before + rest
-                        else:
-                            out = before
-                    elif in_think:
-                        if "</think>" in out:
-                            _, _, out = out.partition("</think>")
-                            in_think = False
-                        else:
-                            out = ""
+                    out = think_filter.feed(text)
                     if out:
                         yield out, used_model
+                tail = think_filter.flush()
+                if tail:
+                    yield tail, used_model
                 return
 
 

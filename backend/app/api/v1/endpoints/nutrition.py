@@ -384,6 +384,8 @@ def _meal_log_to_read(meal: MealLog, explicit_name: Optional[str] = None) -> Mea
     items = meal.detected_items or []
     if explicit_name and explicit_name.strip():
         name = explicit_name.strip()
+    elif getattr(meal, "name", None) and str(meal.name).strip():
+        name = str(meal.name).strip()
     elif len(items) == 1:
         name = items[0].food_name
     elif len(items) > 1:
@@ -422,6 +424,7 @@ def create_meal_log(
     meal = MealLog(
         user_id=current_user.id,
         meal_type=payload.meal_type.strip(),
+        name=payload.name.strip()[:120] if payload.name and payload.name.strip() else None,
         total_calories=round(float(payload.calories), 1),
         total_protein_g=round(float(payload.protein_grams), 1),
         total_carbs_g=round(float(payload.carbs_grams), 1),
@@ -465,14 +468,17 @@ def create_meal_log(
 
 @router.get("/meals/today", response_model=TodayMealsResponse, tags=["Nutrition"])
 def get_today_meals(
+    tz_offset_minutes: int = Query(default=0, ge=-720, le=840),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    Returns today's UTC meal logs for the authenticated user (newest first) along with daily macro totals.
+    Returns today's meal logs for the authenticated user (newest first) along with daily macro totals.
     """
-    now_utc = datetime.now(timezone.utc)
-    day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    offset = timedelta(minutes=tz_offset_minutes)
+    local_now = datetime.now(timezone.utc) + offset
+    local_day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = local_day_start - offset
     day_end = day_start + timedelta(days=1)
 
     logs = (
@@ -496,7 +502,7 @@ def get_today_meals(
         fiberGrams=round(sum(m.total_fiber_g for m in meals), 1),
     )
     return TodayMealsResponse(
-        date=day_start.date().isoformat(),
+        date=local_day_start.date().isoformat(),
         meals=meals,
         totals=totals,
     )

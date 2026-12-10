@@ -73,8 +73,10 @@ interface AppContextValue {
   polishMenuWithAI: (slotId?: MealSlotId) => Promise<void>;
 
   todayMeals: LoggedMeal[];
-  addLoggedMeal: (meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => void;
+  addLoggedMeal: (meal: Omit<LoggedMeal, 'id' | 'loggedAt'> & { fiberGrams?: number; items?: Array<{ food_name: string; portion_grams: number; confidence_score: number; calories: number; protein_grams: number; carbs_grams: number; fat_grams: number; fiber_grams: number }> }) => void;
   removeLoggedMeal: (id: string) => void;
+  loggedSuggestedIds: Record<string, boolean>;
+  markSuggestedMealLogged: (msgId: string) => void;
   waterIntakeMl: number;
   addWater: (deltaMl: number) => void;
   resetWater: () => void;
@@ -178,6 +180,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [fullName, setFullName] = useState<string>('Ali Eren Özer');
   const [profileInput, setProfileInput] = useState<BMRCalculationRequest>(DEFAULT_PROFILE_INPUT);
   const [clinicalResult, setClinicalResult] = useState<BMRCalculationResponse | null>(null);
+  const [loggedSuggestedIds, setLoggedSuggestedIds] = useState<Record<string, boolean>>({});
 
   const [foodsCatalog, setFoodsCatalog] = useState<FoodsCatalogResponse | null>(null);
   const [exchangeCounts, setExchangeCounts] = useState<Record<string, number>>({
@@ -342,6 +345,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPolishedMeals(res.meals);
           if (res.suggested_notes) setPolishedNotes(res.suggested_notes);
         }
+      } catch (err) {
+        console.warn('polishMenuWithAI failed:', err);
       } finally {
         setIsPolishingMenu(false);
       }
@@ -390,7 +395,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (today.meals.length > 0) {
           setTodayMeals(today.meals.map(mapMealLogRead));
         } else {
-          setTodayMeals((prev) => prev.filter((m) => m.backendId === undefined));
+          setTodayMeals([]);
         }
       } catch {
         // Offline or meal sync unavailable — keep local meals intact
@@ -431,7 +436,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const addLoggedMeal = useCallback(
-    (meal: Omit<LoggedMeal, 'id' | 'loggedAt'>) => {
+    (
+      meal: Omit<LoggedMeal, 'id' | 'loggedAt'> & {
+        fiberGrams?: number;
+        items?: Array<{
+          food_name: string;
+          portion_grams: number;
+          confidence_score: number;
+          calories: number;
+          protein_grams: number;
+          carbs_grams: number;
+          fat_grams: number;
+          fiber_grams: number;
+        }>;
+      }
+    ) => {
       const now = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
       const localId = `meal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const optimistic: LoggedMeal = { ...meal, id: localId, loggedAt: now };
@@ -451,6 +470,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             protein_grams: meal.proteinGrams,
             carbs_grams: meal.carbsGrams,
             fat_grams: meal.fatGrams,
+            fiber_grams: meal.fiberGrams ?? 0,
+            items: meal.items,
           })
           .then((saved) => {
             setTodayMeals((prev) =>
@@ -572,6 +593,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getClinicalRisks,
         telemetry,
         clearTelemetry: () => setTelemetry([]),
+        loggedSuggestedIds,
+        markSuggestedMealLogged: (msgId: string) =>
+          setLoggedSuggestedIds((prev) => ({ ...prev, [msgId]: true })),
       }}
     >
       {children}

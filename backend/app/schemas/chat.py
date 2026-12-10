@@ -52,16 +52,16 @@ class ChatRequest(BaseModel):
 class SuggestedMeal(BaseModel):
     """Optional structured meal suggestion the AI service may return (mobile: SuggestedMealAction)."""
 
-    name: str
-    portionGrams: float
+    name: str = Field(..., min_length=1, max_length=120)
+    portionGrams: float = Field(..., ge=0.0, le=5000.0)
     mealType: Literal["breakfast", "lunch", "dinner", "snack"]
-    calories: float
-    proteinGrams: float
-    carbsGrams: float
-    fatGrams: float
-    fiberGrams: Optional[float] = None
-    sugarGrams: Optional[float] = None
-    sodiumMg: Optional[float] = None
+    calories: float = Field(..., ge=0.0, le=10000.0)
+    proteinGrams: float = Field(..., ge=0.0, le=1000.0)
+    carbsGrams: float = Field(..., ge=0.0, le=1000.0)
+    fatGrams: float = Field(..., ge=0.0, le=1000.0)
+    fiberGrams: Optional[float] = Field(default=None, ge=0.0, le=500.0)
+    sugarGrams: Optional[float] = Field(default=None, ge=0.0, le=1000.0)
+    sodiumMg: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
 
 
 class ChatResponse(BaseModel):

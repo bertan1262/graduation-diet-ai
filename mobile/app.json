@@ -19,6 +19,7 @@
       }
     },
     "android": {
+      "package": "com.dietai.graduation",
       "adaptiveIcon": {
         "backgroundColor": "#0A0A0E",
         "foregroundImage": "./assets/android-icon-foreground.png",

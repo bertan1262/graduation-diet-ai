@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     PROJECT_NAME: str = "DietAI Backend"
     API_V1_STR: str = "/api/v1"
+    ENV: str = "development"
     LOG_LEVEL: str = "INFO"
 
     # ------------------------------------------------------------------
@@ -27,6 +28,7 @@ class Settings(BaseSettings):
     # context, the AI service only runs the model.
     # ------------------------------------------------------------------
     AI_SERVICE_URL: str = "http://localhost:8001"
+    AI_INTERNAL_TOKEN: str = ""
     AI_CHAT_PATH: str = "/api/v1/llm/chat"
     AI_DETECT_PATH: str = "/api/v1/cv/detect"
     # Local LLMs (e.g. 12B models on Apple Silicon / CPU) can take 15-60s+.

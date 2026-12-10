@@ -171,23 +171,31 @@ function sanitizeTelemetryBody(body: unknown): unknown {
   return clone;
 }
 
+let refreshPromise: Promise<boolean> | null = null;
+
 async function tryRefreshTokens(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
   const refresh = getRefreshToken();
   if (!refresh) return false;
-  try {
-    const data = await rawRequest<TokenResponse>(
-      'POST',
-      '/auth/refresh',
-      { refresh_token: refresh },
-      false,
-      true
-    );
-    setTokens(data.access_token, data.refresh_token);
-    return true;
-  } catch {
-    clearTokens();
-    return false;
-  }
+  refreshPromise = (async () => {
+    try {
+      const data = await rawRequest<TokenResponse>(
+        'POST',
+        '/auth/refresh',
+        { refresh_token: refresh },
+        false,
+        true
+      );
+      setTokens(data.access_token, data.refresh_token);
+      return true;
+    } catch {
+      clearTokens();
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+  return refreshPromise;
 }
 
 export const api = {
@@ -266,12 +274,6 @@ export const api = {
     );
   },
 
-  sendChatMessage: (payload: {
-    message: string;
-    user_context?: UserDietContext;
-    session_id?: string | null;
-  }) => rawRequest<ChatResponse>('POST', '/chat/message', payload),
-
   streamChatMessage: async (
     payload: {
       message: string;
@@ -281,19 +283,55 @@ export const api = {
     onDelta: (accumulatedText: string) => void
   ): Promise<ChatResponse> => {
     const baseUrl = getApiBaseUrl();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream',
+    const makeHeaders = (): Record<string, string> => {
+      const h: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      };
+      const token = getAccessToken();
+      if (token) h.Authorization = `Bearer ${token}`;
+      return h;
     };
-    const token = getAccessToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
 
     const started = performance.now();
-    const res = await fetch(`${baseUrl}/chat/stream`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
+    const emitStreamTelemetry = (status: number, ok: boolean, responseBody: unknown, res?: Response) => {
+      telemetryListener?.({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toLocaleTimeString('tr-TR'),
+        method: 'POST',
+        endpoint: '/chat/stream',
+        status,
+        ok,
+        durationMs: Math.round(performance.now() - started),
+        serverProcessMs: res?.headers.get('X-Process-Time-Ms') ?? null,
+        requestId: res?.headers.get('X-Request-ID') ?? null,
+        requestBody: sanitizeTelemetryBody(payload),
+        responseBody,
+      });
+    };
+
+    let res: Response;
+    try {
+      res = await fetch(`${baseUrl}/chat/stream`, {
+        method: 'POST',
+        headers: makeHeaders(),
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401 && getRefreshToken()) {
+        const refreshed = await tryRefreshTokens();
+        if (refreshed) {
+          res = await fetch(`${baseUrl}/chat/stream`, {
+            method: 'POST',
+            headers: makeHeaders(),
+            body: JSON.stringify(payload),
+          });
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      emitStreamTelemetry(0, false, { error: msg });
+      throw err;
+    }
 
     if (res.status === 404 || !res.body) {
       const fallback = await rawRequest<ChatResponse>('POST', '/chat/message', payload);
@@ -302,6 +340,7 @@ export const api = {
     }
 
     if (!res.ok) {
+      emitStreamTelemetry(res.status, false, { error: `Chat stream HTTP ${res.status}` }, res);
       throw new Error(`Chat stream HTTP ${res.status}`);
     }
 
@@ -311,38 +350,53 @@ export const api = {
     let accumulated = '';
     let finalMeta: Partial<ChatResponse> & { suggested_meal?: SuggestedMeal | null } = {};
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const str = line.slice(5).trim();
-        if (!str || str === '[DONE]') continue;
-        try {
-          const evt = JSON.parse(str);
-          if (evt.error) throw new Error(String(evt.error));
-          if (typeof evt.delta === 'string' && evt.delta) {
-            accumulated += evt.delta;
-            onDelta(accumulated);
-          }
-          if (evt.session_id) finalMeta.session_id = evt.session_id;
-          if (evt.model) finalMeta.model = evt.model;
-          if (evt.suggestedMeal !== undefined) finalMeta.suggestedMeal = evt.suggestedMeal;
-          if (evt.suggested_meal !== undefined) finalMeta.suggested_meal = evt.suggested_meal;
-          if (evt.done) {
-            finalMeta = { ...finalMeta, ...evt };
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message !== 'Unexpected end of JSON input') {
-            // rethrow explicit server errors
-            if (!err.message.includes('JSON')) throw err;
-          }
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const str = line.slice(5).trim();
+      if (!str || str === '[DONE]') return;
+      try {
+        const evt = JSON.parse(str);
+        if (evt.error) throw new Error(String(evt.error));
+        if (typeof evt.delta === 'string' && evt.delta) {
+          accumulated += evt.delta;
+          onDelta(accumulated);
+        }
+        if (evt.session_id) finalMeta.session_id = evt.session_id;
+        if (evt.model) finalMeta.model = evt.model;
+        if (evt.suggestedMeal !== undefined) finalMeta.suggestedMeal = evt.suggestedMeal;
+        if (evt.suggested_meal !== undefined) finalMeta.suggested_meal = evt.suggested_meal;
+        if (evt.done) {
+          finalMeta = { ...finalMeta, ...evt };
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message !== 'Unexpected end of JSON input' && !err.message.includes('JSON')) {
+          throw err;
         }
       }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          buffer += decoder.decode();
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          processLine(rawLine);
+        }
+      }
+      if (buffer.trim()) {
+        processLine(buffer);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Stream error';
+      emitStreamTelemetry(res.status, false, { error: msg }, res);
+      throw err;
     }
 
     const finalContent =
@@ -351,20 +405,7 @@ export const api = {
         : accumulated.trim();
     const suggestedMeal = finalMeta.suggestedMeal ?? finalMeta.suggested_meal ?? null;
 
-    const durationMs = Math.round(performance.now() - started);
-    telemetryListener?.({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: new Date().toLocaleTimeString('tr-TR'),
-      method: 'POST',
-      endpoint: '/chat/stream',
-      status: res.status,
-      ok: true,
-      durationMs,
-      serverProcessMs: res.headers.get('X-Process-Time-Ms'),
-      requestId: res.headers.get('X-Request-ID'),
-      requestBody: sanitizeTelemetryBody(payload),
-      responseBody: { ...finalMeta, content_length: finalContent.length },
-    });
+    emitStreamTelemetry(res.status, true, { ...finalMeta, content_length: finalContent.length }, res);
 
     return {
       id: finalMeta.id ?? `assistant-${Date.now()}`,

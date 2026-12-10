@@ -153,6 +153,8 @@ export const ChatScreen: React.FC = () => {
     setFullName,
     recalculateClinical,
     runAutoDistribute,
+    loggedSuggestedIds,
+    markSuggestedMealLogged,
   } = useApp();
 
   const [sessionId, setSessionId] = useState<string | null>(() => localStorage.getItem('dietai_chat_session'));
@@ -163,7 +165,6 @@ export const ChatScreen: React.FC = () => {
   const [extracting, setExtracting] = useState(false);
   const [sending, setSending] = useState(false);
   const [activeWorkflowStage, setActiveWorkflowStage] = useState<number | null>(null);
-  const [loggedSuggestedIds, setLoggedSuggestedIds] = useState<Record<string, boolean>>({});
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -337,6 +338,16 @@ export const ChatScreen: React.FC = () => {
         },
       ]);
       startWorkflowStage(1);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ext-err-${Date.now()}`,
+          sender: 'assistant',
+          content: `Profil çıkarımı başarısız: ${err instanceof Error ? err.message : 'Bilinmeyen hata'}`,
+          timestamp: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
     } finally {
       setExtracting(false);
     }
@@ -353,7 +364,6 @@ export const ChatScreen: React.FC = () => {
     localStorage.removeItem('dietai_chat_session');
     setSessionId(null);
     setActiveWorkflowStage(null);
-    setLoggedSuggestedIds({});
     setMessages([WELCOME_MSG]);
   };
 
@@ -368,7 +378,7 @@ export const ChatScreen: React.FC = () => {
       carbsGrams: Math.round(meal.carbsGrams),
       fatGrams: Math.round(meal.fatGrams),
     });
-    setLoggedSuggestedIds((prev) => ({ ...prev, [msgId]: true }));
+    markSuggestedMealLogged(msgId);
   };
 
   const ctx = buildDietContext();

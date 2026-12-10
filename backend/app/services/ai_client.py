@@ -33,8 +33,17 @@ class ChatCompletion:
     suggested_meal: Optional[Dict[str, Any]] = None
 
 
+def _build_ai_headers(request_id: str = "") -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    if request_id:
+        headers["X-Request-ID"] = request_id
+    if settings.AI_INTERNAL_TOKEN:
+        headers["X-Internal-Token"] = settings.AI_INTERNAL_TOKEN
+    return headers
+
+
 async def _post_json(path: str, payload: Dict[str, Any], request_id: str = "") -> Dict[str, Any]:
-    headers = {"X-Request-ID": request_id} if request_id else {}
+    headers = _build_ai_headers(request_id)
     try:
         async with httpx.AsyncClient(
             base_url=settings.AI_SERVICE_URL,
@@ -88,7 +97,7 @@ async def stream_chat_completion(payload: Dict[str, Any]) -> AsyncIterator[Tuple
     """
     stream_path = f"{settings.AI_CHAT_PATH.rstrip('/')}/stream"
     request_id = str(payload.get("request_id", ""))
-    headers = {"X-Request-ID": request_id} if request_id else {}
+    headers = _build_ai_headers(request_id)
     try:
         async with httpx.AsyncClient(
             base_url=settings.AI_SERVICE_URL,

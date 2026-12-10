@@ -36,12 +36,16 @@ export const PlanScreen: React.FC = () => {
   const [weeklyPlan, setWeeklyPlan] = useState<MealPlanDay[]>([]);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(0);
   const [loadingWeekly, setLoadingWeekly] = useState<boolean>(false);
+  const [weeklyError, setWeeklyError] = useState<string | null>(null);
 
   const loadWeeklyPlan = async () => {
     setLoadingWeekly(true);
+    setWeeklyError(null);
     try {
       const days = await api.getMealPlan();
       setWeeklyPlan(days);
+    } catch (err) {
+      setWeeklyError(err instanceof Error ? err.message : 'Haftalık plan yüklenemedi.');
     } finally {
       setLoadingWeekly(false);
     }
@@ -109,6 +113,11 @@ export const PlanScreen: React.FC = () => {
 
       {subTab === 'weekly' ? (
         <div className="space-y-4">
+          {weeklyError && (
+            <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-600 dark:text-rose-400">
+              {weeklyError}
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-emerald-500" />

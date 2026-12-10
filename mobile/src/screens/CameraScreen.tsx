@@ -168,14 +168,17 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 
-    // In Barcode Mode: If the user presses the shutter manually, trigger demo barcode scan
     if (cameraMode === 'barcode') {
-      await handleBarcodeScanned({
-        data: '8690637012345',
-        type: 'ean13',
-        cornerPoints: [],
-        bounds: { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } },
-      });
+      if (useDietStore.getState().useMockData) {
+        await handleBarcodeScanned({
+          data: '8690637012345',
+          type: 'ean13',
+          cornerPoints: [],
+          bounds: { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } },
+        });
+      } else {
+        Alert.alert('Barkod Okuma', 'Barkodu veya QR kodu kameranın ortasına hizalayın; otomatik okunacaktır.');
+      }
       return;
     }
 

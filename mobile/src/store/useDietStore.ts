@@ -143,6 +143,9 @@ export const useDietStore = create<DietStoreState>()(
           streakDays: 1,
           chatMessages: INITIAL_CHAT_MESSAGES,
           customRecipes: [],
+          weeklyWeightLogs: [],
+          dailyHistory: {},
+          customWeekPlan: null,
           lastActiveDate: todayDate,
         });
       },
@@ -494,6 +497,10 @@ export const useDietStore = create<DietStoreState>()(
             ...state.userProfile,
             weightKg: roundedNew,
             bmi: updatedBmi,
+            practicalBmr: undefined,
+            practicalTdee: undefined,
+            adjustedWeightKg: undefined,
+            recommendedWaterMl: undefined,
           },
         }));
       },
@@ -608,9 +615,13 @@ export const useDietStore = create<DietStoreState>()(
     {
       name: 'diet-ai-storage',
       storage: createJSONStorage(() => AsyncStorage),
-      onRehydrateStorage: () => (state) => {
-        state?.setHasHydrated(true);
-        state?.checkAndRollOverDay();
+      onRehydrateStorage: () => (state, error) => {
+        if (error) {
+          console.warn('[useDietStore] Rehydration error:', error);
+        }
+        const store = state ?? useDietStore.getState();
+        store.setHasHydrated(true);
+        store.checkAndRollOverDay();
       },
       partialize: (state) => ({
         userProfile: state.userProfile,

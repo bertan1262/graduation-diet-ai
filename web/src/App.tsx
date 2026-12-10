@@ -79,11 +79,13 @@ const Shell: React.FC = () => {
             </button>
 
             <button
+              type="button"
               onClick={toggleDarkMode}
+              aria-label="Tema değiştir"
               className="p-2 rounded-xl bg-slate-100 dark:bg-[#1E293B] text-slate-700 dark:text-slate-200 hover:text-emerald-500 transition"
               title="Tema değiştir"
             >
-              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {isDarkMode ? <Sun className="w-4 h-4" aria-hidden="true" /> : <Moon className="w-4 h-4" aria-hidden="true" />}
             </button>
           </div>
         </header>
@@ -99,6 +101,7 @@ const Shell: React.FC = () => {
 
         {/* Bottom Floating Mobile TabBar (1:1 match with mobile/src/components/common/TabBar.tsx) */}
         <nav
+          aria-label="Ana menü"
           className={`fixed bottom-0 z-30 w-full ${
             phoneFrame ? 'max-w-[418px] md:sticky' : 'max-w-4xl'
           } backdrop-blur-xl bg-white/85 dark:bg-[#111827]/85 border-t border-[#E2E8F0] dark:border-[#1F2937] px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex items-center justify-around`}

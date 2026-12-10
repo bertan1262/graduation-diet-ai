@@ -93,6 +93,18 @@ def _ensure_profile_columns() -> None:
             conn.execute(text(f"ALTER TABLE user_profiles ADD COLUMN {col_name} {col_ddl}"))
 
 
+def _ensure_meal_log_columns() -> None:
+    """Safely adds new MealLog columns to existing tables."""
+    inspector = inspect(engine)
+    if not inspector.has_table("meal_logs"):
+        return
+    existing = {col["name"] for col in inspector.get_columns("meal_logs")}
+    if "name" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE meal_logs ADD COLUMN name VARCHAR(120)"))
+
+
 def init_postgres_db() -> None:
     """Creates all PostgreSQL tables registered on Base.metadata and applies safe column additions."""
     import app.models.user  # noqa: F401
@@ -100,6 +112,7 @@ def init_postgres_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_profile_columns()
+    _ensure_meal_log_columns()
 
 
 # =====================================================================

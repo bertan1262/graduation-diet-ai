@@ -6,7 +6,6 @@ import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
 import { useLiveToday } from '../../utils/dateUtils';
-import { AppIcon } from './AppIcon';
 
 interface HeaderProps {
   title?: string;
@@ -47,26 +46,21 @@ export const Header: React.FC<HeaderProps> = ({
       style={[
         styles.container,
         {
-          backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.82)',
+          backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF',
           borderBottomColor: theme.border,
         },
       ]}
     >
-      <BlurView
-        intensity={Platform.OS === 'ios' ? 70 : 100}
-        tint={isDarkMode ? 'dark' : 'light'}
-        style={StyleSheet.absoluteFill}
-      />
+      {isDarkMode && (
+        <BlurView
+          intensity={Platform.OS === 'ios' ? 70 : 100}
+          tint="dark"
+          style={StyleSheet.absoluteFill}
+        />
+      )}
       <View style={styles.textContainer}>
         <View style={styles.brandRow}>
-          <View
-            style={[
-              styles.leafBadge,
-              { backgroundColor: theme.primaryMuted, borderColor: theme.primaryLight },
-            ]}
-          >
-            <AppIcon name="leaf" size={16} color={theme.primary} strokeWidth={2.2} />
-          </View>
+          <Text style={styles.leafIcon}>🥗</Text>
           <Text style={[styles.title, { color: theme.textPrimary }]}>{title}</Text>
         </View>
         <Text style={[styles.subtitle, { color: theme.textMuted }]}>{formattedDate}</Text>
@@ -90,12 +84,7 @@ export const Header: React.FC<HeaderProps> = ({
               activeOpacity={0.7}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <AppIcon
-                name={isDarkMode ? 'sun' : 'moon'}
-                size={18}
-                color={isDarkMode ? '#FBBF24' : theme.textSecondary}
-                strokeWidth={2}
-              />
+              <Text style={styles.themeToggleIcon}>{isDarkMode ? '☀️' : '🌙'}</Text>
             </TouchableOpacity>
 
             {showAvatar && (
@@ -141,14 +130,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  leafBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: BorderRadius.sm,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: Spacing.sm,
+  leafIcon: {
+    fontSize: 20,
+    marginRight: Spacing.xs,
   },
   title: {
     ...Typography.h2,

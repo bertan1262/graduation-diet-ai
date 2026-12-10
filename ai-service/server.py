@@ -1,13 +1,19 @@
+import hmac
 import json
-from typing import Any, Dict, List, Optional
+import logging
+import os
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from chatbot.guardrails import DietaryChatbotService
 from cv_engine.detector import FoodDetectorEngine
 from llm_client import get_base_api_url, list_loaded_models
+
+logger = logging.getLogger("dietai.ai_service")
 
 app = FastAPI(
     title="DietAI - AI & CV Service",
@@ -21,14 +27,20 @@ cv_engine = FoodDetectorEngine()
 
 # ---- Gelen isteklerin şekli (backend'in gönderdiği JSON) ----
 class DetectFoodRequest(BaseModel):
-    image_base64: str
+    image_base64: str = Field(..., min_length=1, max_length=14_000_000)
     meal_type: Optional[str] = None
     request_id: Optional[str] = None
 
 
 class ChatMessage(BaseModel):
-    role: str      # "user" veya "assistant"
+    role: Literal["user", "assistant"]
     content: str
+
+
+def _verify_internal_token(x_internal_token: Optional[str] = Header(default=None)) -> None:
+    expected = os.getenv("AI_INTERNAL_TOKEN", "").strip()
+    if expected and (not x_internal_token or not hmac.compare_digest(x_internal_token, expected)):
+        raise HTTPException(status_code=401, detail="Invalid internal service token")
 
 
 class ChatbotRequest(BaseModel):
@@ -59,14 +71,24 @@ async def health():
     }
 
 
-@app.post("/api/v1/cv/detect")
+@app.post("/api/v1/cv/detect", dependencies=[Depends(_verify_internal_token)])
 def detect_food(payload: DetectFoodRequest):
-    if not payload.image_base64:
+    if not payload.image_base64.strip():
         raise HTTPException(status_code=400, detail="image_base64 is required")
-    return cv_engine.analyze_image(payload.image_base64)
+    try:
+        return cv_engine.analyze_image(payload.image_base64)
+    except httpx.TimeoutException as exc:
+        logger.warning("Vision upstream timed out: %s", exc)
+        raise HTTPException(status_code=504, detail="Vision upstream timed out") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Vision upstream HTTP error: %s", exc)
+        raise HTTPException(status_code=502, detail="Vision upstream unreachable") from exc
+    except (json.JSONDecodeError, ValidationError, ValueError, RuntimeError) as exc:
+        logger.warning("Vision parsing/model error: %s", exc)
+        raise HTTPException(status_code=502, detail="Vision model returned invalid output") from exc
 
 
-@app.post("/api/v1/llm/chat")
+@app.post("/api/v1/llm/chat", dependencies=[Depends(_verify_internal_token)])
 async def chat_with_advisor(payload: ChatbotRequest):
     messages = [m.model_dump() for m in payload.messages]
     # Backend geçmiş göndermezse sadece prompt'u kullan
@@ -74,14 +96,24 @@ async def chat_with_advisor(payload: ChatbotRequest):
         messages = [{"role": "user", "content": payload.prompt}]
     if not messages:
         raise HTTPException(status_code=400, detail="messages or prompt is required")
-    return await chatbot_service.generate_response(
-        messages=messages,
-        system_prompt=payload.system_prompt,
-        options=payload.options,
-    )
+    try:
+        return await chatbot_service.generate_response(
+            messages=messages,
+            system_prompt=payload.system_prompt,
+            options=payload.options,
+        )
+    except httpx.TimeoutException as exc:
+        logger.warning("LLM upstream timed out: %s", exc)
+        raise HTTPException(status_code=504, detail="LLM upstream timed out") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("LLM upstream HTTP error: %s", exc)
+        raise HTTPException(status_code=502, detail="LLM upstream unreachable") from exc
+    except (ValueError, RuntimeError) as exc:
+        logger.warning("LLM response error: %s", exc)
+        raise HTTPException(status_code=502, detail="LLM returned unusable response") from exc
 
 
-@app.post("/api/v1/llm/chat/stream")
+@app.post("/api/v1/llm/chat/stream", dependencies=[Depends(_verify_internal_token)])
 async def chat_with_advisor_stream(payload: ChatbotRequest):
     messages = [m.model_dump() for m in payload.messages]
     if not messages and payload.prompt:
@@ -101,7 +133,8 @@ async def chat_with_advisor_stream(payload: ChatbotRequest):
                 yield f"data: {json.dumps({'delta': delta, 'model': used_model}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'done': True, 'model': last_model}, ensure_ascii=False)}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            logger.exception("SSE stream error: %s", exc)
+            yield f"data: {json.dumps({'error': 'AI stream error'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_generator(),

@@ -24,10 +24,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Check Backend Syntax & Imports
+      - name: Run Backend Tests
         run: |
           cd backend
           python -m py_compile app/main.py
+          pytest -v
 
   ai-service-check:
     name: AI Service Validation
@@ -46,13 +47,32 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Check AI Service Syntax
+      - name: Run AI Service Tests & Syntax Check
         run: |
           cd ai-service
-          python -m py_compile server.py
+          python -m py_compile server.py llm_client.py
+          python -m unittest discover -s tests -v
+
+  web-build-and-typecheck:
+    name: Web Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install & Verify Web
+        run: |
+          cd web
+          npm ci
+          npm run type-check
+          npm run build
 
   mobile-typecheck:
-    name: Mobile Typecheck
+    name: Mobile Typecheck & Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,9 +85,10 @@ jobs:
       - name: Install Mobile Dependencies
         run: |
           cd mobile
-          npm install
+          npm ci
 
-      - name: Typecheck TypeScript
+      - name: Typecheck & Lint Mobile
         run: |
           cd mobile
-          npx tsc --noEmit
+          npm run type-check
+          npm run lint

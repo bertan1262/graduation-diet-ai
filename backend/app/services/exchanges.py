@@ -245,7 +245,7 @@ def calculate_exchanges_detailed(
     warnings: List[Dict[str, Any]] = []
 
     for group_id, count in exchange_counts.items():
-        if count <= 0 or group_id not in food_map:
+        if not math.isfinite(count) or count <= 0 or group_id not in food_map:
             continue
         food = food_map[group_id]
         kcal += food["kcal"] * count

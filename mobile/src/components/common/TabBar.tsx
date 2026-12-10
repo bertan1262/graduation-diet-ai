@@ -6,23 +6,22 @@ import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
-import { AppIcon, AppIconName } from './AppIcon';
 
 export type TabKey = 'dashboard' | 'plan' | 'camera' | 'chat' | 'profile';
 
 interface TabItem {
   key: TabKey;
   label: string;
-  icon: AppIconName;
+  icon: string;
   isSpecialAction?: boolean;
 }
 
 const TABS: TabItem[] = [
-  { key: 'dashboard', label: 'Özet', icon: 'dashboard' },
-  { key: 'plan', label: 'Plan', icon: 'plan' },
-  { key: 'camera', label: 'Kamera', icon: 'camera', isSpecialAction: true },
-  { key: 'chat', label: 'Danışman', icon: 'chat' },
-  { key: 'profile', label: 'Profil', icon: 'profile' },
+  { key: 'dashboard', label: 'Özet', icon: '📊' },
+  { key: 'plan', label: 'Plan', icon: '🥗' },
+  { key: 'camera', label: 'Kamera', icon: '📸', isSpecialAction: true },
+  { key: 'chat', label: 'Danışman', icon: '💬' },
+  { key: 'profile', label: 'Profil', icon: '👤' },
 ];
 
 interface TabBarProps {
@@ -57,22 +56,24 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onTabChange }) => {
         },
       ]}
     >
-      {/* Blurred Translucent Background Layer */}
+      {/* Blurred Translucent Background Layer (Dark Mode) / Solid Crisp White (Light Mode) */}
       <View
         style={[
           StyleSheet.absoluteFill,
           styles.backgroundFill,
           {
-            backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.82)',
+            backgroundColor: isDarkMode ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF',
           },
         ]}
         pointerEvents="none"
       >
-        <BlurView
-          intensity={Platform.OS === 'ios' ? 70 : 100}
-          tint={isDarkMode ? 'dark' : 'light'}
-          style={StyleSheet.absoluteFill}
-        />
+        {isDarkMode && (
+          <BlurView
+            intensity={Platform.OS === 'ios' ? 70 : 100}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+        )}
       </View>
       {TABS.map((tab) => {
         const isActive = activeTab === tab.key;
@@ -94,7 +95,7 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onTabChange }) => {
                   isActive && { backgroundColor: theme.primaryDark, transform: [{ scale: 1.05 }] },
                 ]}
               >
-                <AppIcon name={tab.icon} size={24} color="#FFFFFF" strokeWidth={2.2} />
+                <Text style={styles.specialIcon}>{tab.icon}</Text>
               </View>
               <Text
                 style={[
@@ -122,18 +123,7 @@ export const TabBar: React.FC<TabBarProps> = ({ activeTab, onTabChange }) => {
                 isActive && { backgroundColor: theme.primaryMuted },
               ]}
             >
-              <AppIcon
-                name={tab.icon}
-                size={21}
-                color={
-                  isActive
-                    ? isDarkMode
-                      ? theme.primary
-                      : Colors.primaryDark
-                    : theme.tabInactive
-                }
-                strokeWidth={isActive ? 2.2 : 1.9}
-              />
+              <Text style={styles.tabIcon}>{tab.icon}</Text>
             </View>
             <Text
               style={[

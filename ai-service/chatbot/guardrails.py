@@ -1,3 +1,5 @@
+import os
+import re
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from llm_client import (
@@ -7,13 +9,45 @@ from llm_client import (
     get_configured_chat_model,
 )
 
-# Backend system_prompt göndermezse kullanılacak yedek kurallar
+# Immutable base safety rules (never overridden by caller system_prompt)
 DIETARY_SYSTEM_INSTRUCTION = """Sen DietAI adında Türkçe konuşan bir beslenme asistanısın.
 Kurallar:
 - Kısa ve net cevap ver.
 - Asla ilaç önerme ve tıbbi teşhis koyma, doktora yönlendir.
 - Günlük 1200 kcal altı diyet önerme.
 - Kanıtı sınırlı iddiaları 'bazı çalışmalara göre' diye belirt."""
+
+_DANGEROUS_LOW_KCAL_RE = re.compile(
+    r"\b([3-9]\d{2}|10\d{2}|11\d{2})\s*kcal\s*(diyet|plan|hedef|öner|uygula|yeterli)",
+    re.IGNORECASE,
+)
+_RX_DOSING_RE = re.compile(
+    r"\b(metformin|insülin|ozempic|wegovy|saxenda|orlistat)\s+\d+\s*(mg|ml|ünite)",
+    re.IGNORECASE,
+)
+
+
+def _check_response_safety(reply: str) -> bool:
+    """Return True if reply contains potentially unsafe calorie/medication advice."""
+    if not reply:
+        return False
+    return bool(_DANGEROUS_LOW_KCAL_RE.search(reply) or _RX_DOSING_RE.search(reply))
+
+
+def _build_system_prompt(extra_prompt: Optional[str]) -> str:
+    extra = (extra_prompt or "").strip()
+    if not extra:
+        return DIETARY_SYSTEM_INSTRUCTION
+    return f"{DIETARY_SYSTEM_INSTRUCTION}\n\n[Ek Bağlam]\n{extra}"
+
+
+def _resolve_options(options: Optional[Dict[str, Any]]) -> Tuple[float, int]:
+    opts = options or {}
+    temp = max(0.0, min(1.5, float(opts.get("temperature", 0.4))))
+    env_max = int(os.getenv("MAX_TOKENS", "1024") or "1024")
+    raw_max = int(opts.get("max_tokens") or env_max)
+    max_tokens = max(64, min(4096, raw_max))
+    return temp, max_tokens
 
 
 class DietaryChatbotService:
@@ -30,12 +64,9 @@ class DietaryChatbotService:
         system_prompt: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        sistem = system_prompt or DIETARY_SYSTEM_INSTRUCTION
+        sistem = _build_system_prompt(system_prompt)
         tum_mesajlar = [{"role": "system", "content": sistem}] + messages
-
-        opts = options or {}
-        temperature = float(opts.get("temperature", 0.4))
-        max_tokens = int(opts.get("max_tokens") or 512)
+        temperature, max_tokens = _resolve_options(options)
 
         content, used_model = await chat_completion_async(
             tum_mesajlar,
@@ -47,7 +78,7 @@ class DietaryChatbotService:
         return {
             "text": content,
             "model": used_model,
-            "safety_flag": False,
+            "safety_flag": _check_response_safety(content),
             "suggested_meal": None,
         }
 
@@ -57,12 +88,9 @@ class DietaryChatbotService:
         system_prompt: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
     ) -> AsyncIterator[Tuple[str, str]]:
-        sistem = system_prompt or DIETARY_SYSTEM_INSTRUCTION
+        sistem = _build_system_prompt(system_prompt)
         tum_mesajlar = [{"role": "system", "content": sistem}] + messages
-
-        opts = options or {}
-        temperature = float(opts.get("temperature", 0.4))
-        max_tokens = int(opts.get("max_tokens") or 512)
+        temperature, max_tokens = _resolve_options(options)
 
         async for delta, used_model in chat_completion_stream_async(
             tum_mesajlar,

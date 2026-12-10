@@ -180,11 +180,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
     const bmi = parseFloat((numWeight / (numHeight / 100) ** 2).toFixed(2));
 
-    // 1. Smart BMR switch based on clinical standard (BMI <= 30 vs BMI > 30)
+    // 1. Smart BMR switch based on clinical standard (BMI < 30 vs BMI >= 30)
     let bmr: number;
     let bmrFormulaUsed: 'revised_harris_benedict' | 'mifflin_st_jeor';
     let bmrFormulaLabel: string;
-    if (bmi <= 30) {
+    if (bmi < 30) {
       bmrFormulaUsed = 'revised_harris_benedict';
       bmrFormulaLabel = 'Harris-Benedict (Altın Standart)';
       if (gender === 'male') {
@@ -236,7 +236,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     else if (numAge <= 34) idealBmi = 22;
     else if (numAge <= 44) idealBmi = 23;
     else if (numAge <= 54) idealBmi = 24;
-    else idealBmi = 25;
+    else if (numAge <= 64) idealBmi = 25;
+    else idealBmi = 26;
 
     const idealWeightKg = parseFloat((idealBmi * (numHeight / 100) ** 2).toFixed(1));
 

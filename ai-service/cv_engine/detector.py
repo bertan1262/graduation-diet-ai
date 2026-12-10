@@ -56,7 +56,7 @@ class _Malzeme(BaseModel):
 
 class _Yemek(BaseModel):
     food_name: str
-    estimated_grams: int = Field(default=100, ge=1)
+    estimated_grams: float = Field(default=100.0, ge=1.0)
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     estimated_calories: Optional[float] = None
     estimated_protein: Optional[float] = None
@@ -99,12 +99,39 @@ def _extract_json_str(raw: str) -> str:
     return text
 
 
+def _parse_detection_json(raw: str) -> Dict[str, Any]:
+    """Extract the first valid JSON dict (preferring one with 'detected_items') from noisy LLM output."""
+    cleaned = strip_think_tags(raw)
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
+    decoder = json.JSONDecoder()
+    fallback: Optional[Dict[str, Any]] = None
+    idx = 0
+    while idx < len(cleaned):
+        pos = cleaned.find("{", idx)
+        if pos == -1:
+            break
+        try:
+            obj, end_idx = decoder.raw_decode(cleaned, pos)
+            if isinstance(obj, dict):
+                if "detected_items" in obj:
+                    return obj
+                if fallback is None:
+                    fallback = obj
+            idx = end_idx
+        except json.JSONDecodeError:
+            idx = pos + 1
+    if fallback is not None:
+        return fallback
+    return json.loads(_extract_json_str(raw))
+
+
 # 100 g başına referans besin tablosu (TürKomp / USDA ortalamaları)
 TURKISH_NUTRITION_DB: Dict[str, Dict[str, Any]] = {
     # Paketli / Hazır & Tahıl / Hamur İşi
-    "hazir noodle":    {"calories": 450, "protein": 9.5,  "carbs": 63.0, "fat": 17.5, "fiber": 2.5, "allergens": ["gluten"]},
     "noodle":          {"calories": 450, "protein": 9.5,  "carbs": 63.0, "fat": 17.5, "fiber": 2.5, "allergens": ["gluten"]},
-    "instant noodle":  {"calories": 450, "protein": 9.5,  "carbs": 63.0, "fat": 17.5, "fiber": 2.5, "allergens": ["gluten"]},
+    "su boregi":       {"calories": 270, "protein": 9.5,  "carbs": 29.0, "fat": 13.0, "fiber": 1.2, "allergens": ["gluten", "lactose", "egg"]},
+    "badem sutu":      {"calories": 24,  "protein": 0.6,  "carbs": 1.4,  "fat": 1.8,  "fiber": 0.4, "allergens": ["nuts"]},
+    "sutlu kahve":     {"calories": 38,  "protein": 1.8,  "carbs": 3.0,  "fat": 2.0,  "fiber": 0.0, "allergens": ["lactose"]},
     "eriste":          {"calories": 360, "protein": 12.0, "carbs": 71.0, "fat": 2.5,  "fiber": 3.0, "allergens": ["gluten"]},
     "manti":           {"calories": 175, "protein": 6.5,  "carbs": 23.0, "fat": 6.2,  "fiber": 1.2, "allergens": ["gluten", "lactose"]},
     "makarna":         {"calories": 158, "protein": 5.8,  "carbs": 31.0, "fat": 1.0,  "fiber": 1.8, "allergens": ["gluten"]},
@@ -227,10 +254,6 @@ DEFAULT_DISH_INGREDIENTS: Dict[str, List[Tuple[str, float, float]]] = {
         ("Dana Kıyma", 0.75, 240.0),
         ("Ekmek İçi / Galeta Unu", 0.12, 260.0),
         ("Soğan & Baharat", 0.13, 45.0),
-    ],
-    "hazir noodle": [
-        ("Kurutulmuş Erişte", 65.0 / 75.0, 460.0),
-        ("Baharat & Yağ Paketi", 10.0 / 75.0, 390.0),
     ],
     "noodle": [
         ("Kurutulmuş Erişte", 65.0 / 75.0, 460.0),
@@ -387,12 +410,16 @@ class FoodDetectorEngine:
         return f"data:image/jpeg;base64,{cleaned}"
 
     def _tabloda_bul(self, food_name: str) -> Optional[Dict[str, Any]]:
-        """Turkish-normalized longest-key match so 'hazir noodle' matches before 'noodle'."""
+        """Turkish-normalized exact or longest word-boundary match."""
         norm = _norm_tr(food_name)
+        if not norm:
+            return None
+        if norm in self.nutrition_db:
+            return self.nutrition_db[norm]
         best_key = ""
         best_val: Optional[Dict[str, Any]] = None
         for anahtar, degerler in self.nutrition_db.items():
-            if anahtar in norm and len(anahtar) > len(best_key):
+            if re.search(rf"\b{re.escape(anahtar)}\b", norm) and len(anahtar) > len(best_key):
                 best_key = anahtar
                 best_val = degerler
         return best_val
@@ -448,7 +475,10 @@ class FoodDetectorEngine:
 
         # Final safety floor for completely unrecognized non-beverage food with missing LLM numbers
         norm_name = _norm_tr(y.food_name)
-        is_zero_drink = any(k in norm_name for k in ("su", "water", "cay", "kahve", "soda", "maden suyu"))
+        is_zero_drink = bool(
+            re.search(r"\b(su|water|cay|kahve|soda|maden suyu)\b", norm_name)
+            and not re.search(r"\b(sutlu|latte|cappuccino|mocha|borek|boregi)\b", norm_name)
+        )
         if calories <= 0 and not is_zero_drink:
             calories = max(25, round(150.0 * oran))
             protein = round((calories * 0.20) / 4.0, 1)
@@ -492,11 +522,17 @@ class FoodDetectorEngine:
                     "grams": grams,
                     "calories": kcal,
                 })
+            if not y.from_package_label and item_calories > 0:
+                sum_kcal = sum(float(r["calories"]) for r in resolved)
+                if sum_kcal > 0 and abs(sum_kcal - item_calories) / item_calories > 0.10:
+                    ratio = item_calories / sum_kcal
+                    for r in resolved:
+                        r["calories"] = round(float(r["calories"]) * ratio, 1)
             return resolved
 
         return synthesize_default_ingredients(
             food_name=y.food_name,
-            estimated_grams=y.estimated_grams,
+            estimated_grams=max(1, round(y.estimated_grams)),
             total_calories=item_calories,
         )
 
@@ -539,10 +575,9 @@ class FoodDetectorEngine:
             messages,
             model=self.model,
             temperature=0.0,
-            max_tokens=1536,
+            max_tokens=2048,
         )
-        json_str = _extract_json_str(raw_reply)
-        parsed = json.loads(json_str)
+        parsed = _parse_detection_json(raw_reply)
         tespit = _Tespit.model_validate(parsed)
 
         items = []
@@ -552,7 +587,7 @@ class FoodDetectorEngine:
             ingredients = self._resolve_ingredients(y, item_calories=nut["calories"])
             items.append({
                 "food_name": y.food_name.strip(),
-                "estimated_grams": y.estimated_grams,
+                "estimated_grams": max(1, round(y.estimated_grams)),
                 "confidence": round(min(max(y.confidence, 0.0), 1.0), 2),
                 "calories": nut["calories"],
                 "protein": nut["protein"],

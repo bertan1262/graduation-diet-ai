@@ -328,6 +328,8 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
   const [mealType, setMealType] = useState<MealType>(initialMealType);
   const [isSearchingOnline, setIsSearchingOnline] = useState(false);
   const [onlineResults, setOnlineResults] = useState<SearchFoodItem[]>([]);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const latestQueryRef = React.useRef('');
 
   // Synchronize mealType when modal opens or initialMealType changes
   const [prevSyncKey, setPrevSyncKey] = useState(`${visible}-${initialMealType}`);
@@ -358,12 +360,15 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
     const q = searchQuery.trim();
     if (!q || q.length < 2) return;
 
+    latestQueryRef.current = q;
     setIsSearchingOnline(true);
+    setOnlineError(null);
     try {
       // 1. Try DietAI backend cached food search first when live
       if (!useMockData) {
         try {
           const backendItems = await apiService.searchFoods(q, 10);
+          if (latestQueryRef.current !== q) return;
           if (backendItems.length > 0) {
             const mappedBackend: SearchFoodItem[] = backendItems.map((item, idx) => {
               const displayName = item.brand ? `${item.brand} - ${item.name}` : item.name;
@@ -395,43 +400,54 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
       )}&search_simple=1&action=process&json=1&page_size=6&fields=product_name,product_name_tr,brands,nutriments,serving_quantity`;
 
       const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.products && Array.isArray(data.products)) {
-          const mapped: SearchFoodItem[] = data.products
-            .filter((p: any) => p.product_name || p.product_name_tr)
-            .map((p: any, idx: number) => {
-              const name = p.product_name_tr || p.product_name;
-              const brand = p.brands ? `${p.brands} - ` : '';
-              const n = p.nutriments || {};
-              const rawCal = n['energy-kcal_100g'] ?? n['energy-kcal'] ?? 150;
-              const cal = Math.round(Number.isFinite(Number(rawCal)) ? Number(rawCal) : 150);
-              const prot = Math.round((n['proteins_100g'] ?? 0) * 10) / 10;
-              const carbs = Math.round((n['carbohydrates_100g'] ?? 0) * 10) / 10;
-              const fat = Math.round((n['fat_100g'] ?? 0) * 10) / 10;
-              const fiber = n['fiber_100g'] ? Math.round(n['fiber_100g'] * 10) / 10 : undefined;
+      if (latestQueryRef.current !== q) return;
+      if (!res.ok) {
+        setOnlineError('Çevrimiçi arama şu an yanıt vermiyor.');
+        return;
+      }
+      const data = await res.json();
+      if (latestQueryRef.current !== q) return;
+      if (data.products && Array.isArray(data.products)) {
+        const mapped: SearchFoodItem[] = data.products
+          .filter((p: any) => p.product_name || p.product_name_tr)
+          .map((p: any, idx: number) => {
+            const name = p.product_name_tr || p.product_name;
+            const brand = p.brands ? `${p.brands} - ` : '';
+            const n = p.nutriments || {};
+            const rawCal = n['energy-kcal_100g'] ?? n['energy-kcal'] ?? 150;
+            const cal = Math.round(Number.isFinite(Number(rawCal)) ? Number(rawCal) : 150);
+            const prot = Math.round((n['proteins_100g'] ?? 0) * 10) / 10;
+            const carbs = Math.round((n['carbohydrates_100g'] ?? 0) * 10) / 10;
+            const fat = Math.round((n['fat_100g'] ?? 0) * 10) / 10;
+            const fiber = n['fiber_100g'] ? Math.round(n['fiber_100g'] * 10) / 10 : undefined;
 
-              return {
-                id: `online-${idx}-${Date.now()}`,
-                name: `${brand}${name}`.slice(0, 40),
-                category: 'snack',
-                categoryLabel: 'Online Sonuç',
-                defaultGrams: p.serving_quantity ? Math.round(Number(p.serving_quantity)) : 100,
-                caloriesPer100g: cal,
-                proteinPer100g: prot,
-                carbsPer100g: carbs,
-                fatPer100g: fat,
-                fiberPer100g: fiber,
-                icon: '📦',
-              };
-            });
-          setOnlineResults(mapped);
+            return {
+              id: `online-${idx}-${Date.now()}`,
+              name: `${brand}${name}`.slice(0, 40),
+              category: 'snack',
+              categoryLabel: 'Online Sonuç',
+              defaultGrams: p.serving_quantity ? Math.round(Number(p.serving_quantity)) : 100,
+              caloriesPer100g: cal,
+              proteinPer100g: prot,
+              carbsPer100g: carbs,
+              fatPer100g: fat,
+              fiberPer100g: fiber,
+              icon: '📦',
+            };
+          });
+        setOnlineResults(mapped);
+        if (mapped.length === 0) {
+          setOnlineError('Çevrimiçi veritabanında eşleşen ürün bulunamadı.');
         }
       }
     } catch {
-      // Fallback gracefully without throwing
+      if (latestQueryRef.current === q) {
+        setOnlineError('İnternet bağlantısı veya arama servisi hatası.');
+      }
     } finally {
-      setIsSearchingOnline(false);
+      if (latestQueryRef.current === q) {
+        setIsSearchingOnline(false);
+      }
     }
   };
 
@@ -532,14 +548,25 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
               placeholderTextColor={theme.textPlaceholder}
               value={searchQuery}
               onChangeText={(text) => {
+                latestQueryRef.current = text.trim();
                 setSearchQuery(text);
                 if (onlineResults.length > 0) setOnlineResults([]);
+                if (onlineError) setOnlineError(null);
               }}
               onSubmitEditing={handleOnlineSearch}
               returnKeyType="search"
             />
             {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearSearchBtn}>
+              <TouchableOpacity
+                onPress={() => {
+                  latestQueryRef.current = '';
+                  setSearchQuery('');
+                  setOnlineResults([]);
+                  setOnlineError(null);
+                  setIsSearchingOnline(false);
+                }}
+                style={styles.clearSearchBtn}
+              >
                 <Text style={styles.clearSearchText}>✕</Text>
               </TouchableOpacity>
             )}
@@ -607,20 +634,27 @@ export const FoodSearchModal: React.FC<FoodSearchModalProps> = ({
             }}
             ListFooterComponent={
               searchQuery.trim().length >= 2 ? (
-                <TouchableOpacity
-                  style={styles.onlineSearchButton}
-                  onPress={handleOnlineSearch}
-                  disabled={isSearchingOnline}
-                  activeOpacity={0.8}
-                >
-                  {isSearchingOnline ? (
-                    <ActivityIndicator size="small" color={theme.primary} />
-                  ) : (
-                    <Text style={styles.onlineSearchButtonText}>
-                      {`🌐 Open Food Facts'te "${searchQuery}" Ara`}
+                <View>
+                  <TouchableOpacity
+                    style={styles.onlineSearchButton}
+                    onPress={handleOnlineSearch}
+                    disabled={isSearchingOnline}
+                    activeOpacity={0.8}
+                  >
+                    {isSearchingOnline ? (
+                      <ActivityIndicator size="small" color={theme.primary} />
+                    ) : (
+                      <Text style={styles.onlineSearchButtonText}>
+                        {`🌐 Open Food Facts'te "${searchQuery}" Ara`}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                  {onlineError && (
+                    <Text style={{ color: theme.danger, fontSize: 12, textAlign: 'center', marginTop: 6 }}>
+                      {onlineError}
                     </Text>
                   )}
-                </TouchableOpacity>
+                </View>
               ) : undefined
             }
           />
