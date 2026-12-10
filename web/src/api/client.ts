@@ -243,6 +243,105 @@ export const api = {
     session_id?: string | null;
   }) => rawRequest<ChatResponse>('POST', '/chat/message', payload),
 
+  streamChatMessage: async (
+    payload: {
+      message: string;
+      user_context?: UserDietContext;
+      session_id?: string | null;
+    },
+    onDelta: (accumulatedText: string) => void
+  ): Promise<ChatResponse> => {
+    const baseUrl = getApiBaseUrl();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    const token = getAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const started = performance.now();
+    const res = await fetch(`${baseUrl}/chat/stream`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+
+    if (res.status === 404 || !res.body) {
+      const fallback = await rawRequest<ChatResponse>('POST', '/chat/message', payload);
+      onDelta(fallback.content);
+      return fallback;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Chat stream HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let finalMeta: Partial<ChatResponse> = {};
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const str = line.slice(5).trim();
+        if (!str || str === '[DONE]') continue;
+        try {
+          const evt = JSON.parse(str);
+          if (evt.error) throw new Error(String(evt.error));
+          if (typeof evt.delta === 'string' && evt.delta) {
+            accumulated += evt.delta;
+            onDelta(accumulated);
+          }
+          if (evt.session_id) finalMeta.session_id = evt.session_id;
+          if (evt.model) finalMeta.model = evt.model;
+          if (evt.done) {
+            finalMeta = { ...finalMeta, ...evt };
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message !== 'Unexpected end of JSON input') {
+            // rethrow explicit server errors
+            if (!err.message.includes('JSON')) throw err;
+          }
+        }
+      }
+    }
+
+    const durationMs = Math.round(performance.now() - started);
+    telemetryListener?.({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toLocaleTimeString('tr-TR'),
+      method: 'POST',
+      endpoint: '/chat/stream',
+      status: res.status,
+      ok: true,
+      durationMs,
+      serverProcessMs: res.headers.get('X-Process-Time-Ms'),
+      requestId: res.headers.get('X-Request-ID'),
+      requestBody: sanitizeTelemetryBody(payload),
+      responseBody: { ...finalMeta, content_length: accumulated.length },
+    });
+
+    return {
+      id: finalMeta.id ?? `assistant-${Date.now()}`,
+      sender: 'assistant',
+      content: accumulated.trim(),
+      timestamp: finalMeta.timestamp ?? new Date().toISOString(),
+      session_id: finalMeta.session_id ?? payload.session_id ?? '',
+      safety_flag_triggered: Boolean(finalMeta.safety_flag_triggered),
+      isMedicalWarning: Boolean(finalMeta.isMedicalWarning || finalMeta.safety_flag_triggered),
+      model: finalMeta.model ?? 'local-llm',
+      ai_available: finalMeta.ai_available ?? true,
+    };
+  },
+
   getChatHistory: (sessionId?: string | null) => {
     const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
     return rawRequest<ChatHistoryResponse>('GET', `/chat/history${query}`);

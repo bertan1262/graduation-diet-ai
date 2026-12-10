@@ -105,34 +105,63 @@ export const ChatScreen: React.FC = () => {
     if (customText === undefined) setInput('');
     setSending(true);
 
+    const streamId = `a-${Date.now()}`;
+    let bubbleAdded = false;
+
     try {
-      const res = await api.sendChatMessage({
-        message: trimmed,
-        user_context: buildDietContext(),
-        session_id: sessionId,
-      });
+      const res = await api.streamChatMessage(
+        {
+          message: trimmed,
+          user_context: buildDietContext(),
+          session_id: sessionId,
+        },
+        (accumulated) => {
+          if (!bubbleAdded) {
+            bubbleAdded = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: streamId,
+                sender: 'assistant',
+                content: accumulated,
+                timestamp: new Date().toLocaleTimeString('tr-TR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === streamId ? { ...m, content: accumulated } : m))
+            );
+          }
+        }
+      );
 
       if (res.session_id) {
         setSessionId(res.session_id);
         localStorage.setItem('dietai_chat_session', res.session_id);
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: res.id,
-          sender: 'assistant',
-          content: res.content,
-          timestamp: new Date(res.timestamp).toLocaleTimeString('tr-TR', {
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-          safety_flag_triggered: res.safety_flag_triggered,
-          isMedicalWarning: res.isMedicalWarning,
-          model: res.model,
-          ai_available: res.ai_available,
-        },
-      ]);
+      const finalMsg: ChatHistoryMessage = {
+        id: res.id || streamId,
+        sender: 'assistant',
+        content: res.content,
+        timestamp: new Date(res.timestamp).toLocaleTimeString('tr-TR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        safety_flag_triggered: res.safety_flag_triggered,
+        isMedicalWarning: res.isMedicalWarning,
+        model: res.model,
+        ai_available: res.ai_available,
+      };
+
+      setMessages((prev) =>
+        bubbleAdded
+          ? prev.map((m) => (m.id === streamId ? finalMsg : m))
+          : [...prev, finalMsg]
+      );
     } catch (err) {
       setMessages((prev) => [
         ...prev,

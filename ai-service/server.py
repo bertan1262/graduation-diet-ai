@@ -1,6 +1,8 @@
+import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from chatbot.guardrails import DietaryChatbotService
@@ -76,6 +78,35 @@ async def chat_with_advisor(payload: ChatbotRequest):
         messages=messages,
         system_prompt=payload.system_prompt,
         options=payload.options,
+    )
+
+
+@app.post("/api/v1/llm/chat/stream")
+async def chat_with_advisor_stream(payload: ChatbotRequest):
+    messages = [m.model_dump() for m in payload.messages]
+    if not messages and payload.prompt:
+        messages = [{"role": "user", "content": payload.prompt}]
+    if not messages:
+        raise HTTPException(status_code=400, detail="messages or prompt is required")
+
+    async def event_generator():
+        last_model = chatbot_service.model
+        try:
+            async for delta, used_model in chatbot_service.stream_response(
+                messages=messages,
+                system_prompt=payload.system_prompt,
+                options=payload.options,
+            ):
+                last_model = used_model
+                yield f"data: {json.dumps({'delta': delta, 'model': used_model}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'done': True, 'model': last_model}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

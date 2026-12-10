@@ -383,3 +383,23 @@ def test_diet_app_catalog_exchanges_distribution_and_chat_tools(
     assert ext["height_cm"] == 168.0
     assert ext["has_b12_deficiency"] is True
     assert ext["has_iron_deficiency"] is True
+
+
+def test_chat_stream_sse_and_guardrail(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    async def fake_stream(payload: Dict[str, Any]):
+        yield "Merhaba ", "gemma-4-12b-it-mlx"
+        yield "dengeli beslenme!", "gemma-4-12b-it-mlx"
+
+    monkeypatch.setattr(ai_client, "stream_chat_completion", fake_stream)
+
+    res = client.post("/api/v1/chat/stream", json={"message": "Akşam ne yiyeyim?"})
+    assert res.status_code == 200
+    assert "text/event-stream" in res.headers["content-type"]
+    assert '"delta": "Merhaba "' in res.text
+    assert '"delta": "dengeli beslenme!"' in res.text
+    assert '"done": true' in res.text
+
+    blocked = client.post("/api/v1/chat/stream", json={"message": "Hangi ilacı almalıyım?"})
+    assert blocked.status_code == 200
+    assert '"safety_flag_triggered": true' in blocked.text
+    assert '"model": "guardrail"' in blocked.text

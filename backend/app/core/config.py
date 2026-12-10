@@ -29,8 +29,8 @@ class Settings(BaseSettings):
     AI_SERVICE_URL: str = "http://localhost:8001"
     AI_CHAT_PATH: str = "/api/v1/llm/chat"
     AI_DETECT_PATH: str = "/api/v1/cv/detect"
-    # Local LLMs can be slow on CPU, so this is intentionally generous.
-    AI_SERVICE_TIMEOUT_SECONDS: float = 60.0
+    # Local LLMs (e.g. 12B models on Apple Silicon / CPU) can take 15-60s+.
+    AI_SERVICE_TIMEOUT_SECONDS: float = 120.0
     # When the AI service is down: True -> return a clearly-labelled offline
     # reply / demo detection (good for development), False -> HTTP 503.
     AI_MOCK_FALLBACK: bool = True

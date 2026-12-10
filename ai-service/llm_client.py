@@ -11,9 +11,10 @@ from `GET /v1/models` when CHAT_MODEL/VISION_MODEL is empty or 'auto', and strip
 `<think>...</think>` reasoning tags.
 """
 
+import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -156,7 +157,7 @@ async def chat_completion_async(
     model: Optional[str] = None,
     temperature: float = 0.4,
     max_tokens: int = 512,
-    timeout: float = 90.0,
+    timeout: float = 120.0,
 ) -> Tuple[str, str]:
     base_url = get_base_api_url()
     active_model = await resolve_model_async(model or get_configured_chat_model(), base_url)
@@ -184,13 +185,94 @@ async def chat_completion_async(
     return _extract_choice_content(data), str(data.get("model") or active_model)
 
 
+async def chat_completion_stream_async(
+    messages: List[Dict[str, Any]],
+    *,
+    model: Optional[str] = None,
+    temperature: float = 0.4,
+    max_tokens: int = 512,
+    timeout: float = 120.0,
+) -> AsyncIterator[Tuple[str, str]]:
+    """
+    Streams token deltas `(delta_text, model_name)` from LM Studio / Ollama / OpenAI-compatible
+    `POST /v1/chat/completions` with `stream=True`, suppressing any `<think>...</think>` sections.
+    """
+    base_url = get_base_api_url()
+    active_model = await resolve_model_async(model or get_configured_chat_model(), base_url)
+    endpoint = f"{base_url}/chat/completions"
+    headers = _build_headers(get_api_key())
+
+    payload: Dict[str, Any] = {
+        "model": active_model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": True,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
+        for attempt in range(2):
+            async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                if resp.status_code in (400, 422) and attempt == 0 and "chat_template_kwargs" in payload:
+                    payload.pop("chat_template_kwargs", None)
+                    continue
+                resp.raise_for_status()
+
+                in_think = False
+                used_model = active_model
+                async for line in resp.aiter_lines():
+                    if not line:
+                        continue
+                    stripped = line.strip()
+                    if not stripped.startswith("data:"):
+                        continue
+                    data_str = stripped[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk, dict) and chunk.get("model"):
+                        used_model = str(chunk["model"])
+                    choices = chunk.get("choices") or []
+                    if not choices or not isinstance(choices[0], dict):
+                        continue
+                    delta_obj = choices[0].get("delta") or {}
+                    text = delta_obj.get("content")
+                    if not isinstance(text, str) or not text:
+                        continue
+
+                    # Suppress <think>...</think> blocks if emitted by a reasoning model
+                    out = text
+                    if "<think>" in out:
+                        before, _, after = out.partition("<think>")
+                        in_think = True
+                        if "</think>" in after:
+                            _, _, rest = after.partition("</think>")
+                            in_think = False
+                            out = before + rest
+                        else:
+                            out = before
+                    elif in_think:
+                        if "</think>" in out:
+                            _, _, out = out.partition("</think>")
+                            in_think = False
+                        else:
+                            out = ""
+                    if out:
+                        yield out, used_model
+                return
+
+
 def chat_completion_sync(
     messages: List[Dict[str, Any]],
     *,
     model: Optional[str] = None,
     temperature: float = 0.0,
     max_tokens: int = 768,
-    timeout: float = 90.0,
+    timeout: float = 120.0,
 ) -> Tuple[str, str]:
     base_url = get_base_api_url()
     active_model = resolve_model_sync(model or get_configured_vision_model(), base_url)
@@ -215,3 +297,4 @@ def chat_completion_sync(
         data = resp.json()
 
     return _extract_choice_content(data), str(data.get("model") or active_model)
+

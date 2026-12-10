@@ -271,7 +271,7 @@ export const apiService = {
           method: 'POST',
           body: JSON.stringify({ image_base64: cleanBase64 }),
         },
-        15000
+        90000
       );
 
       if (!response.ok) {
@@ -323,7 +323,7 @@ export const apiService = {
           method: 'POST',
           body: JSON.stringify({ message: messageText, user_context: context }),
         },
-        8000
+        120000
       );
 
       if (!response.ok) {
@@ -342,6 +342,120 @@ export const apiService = {
       console.warn('[sendChatMessage] Live API failed:', err);
       throw err;
     }
+  },
+
+  /**
+   * Streams assistant tokens live from POST /chat/stream via XMLHttpRequest SSE parsing
+   * (native on React Native iOS/Android Hermes). Automatically falls back to /chat/message
+   * if the server does not expose /chat/stream.
+   */
+  async streamChatMessage(
+    messageText: string,
+    context: UserDietContext | undefined,
+    onDelta: (accumulatedText: string) => void
+  ): Promise<ChatMessage> {
+    const medicalTriggered = isMedicalQuery(messageText);
+
+    if (isMockEnabled()) {
+      const reply = await this.sendChatMessage(messageText, context);
+      onDelta(reply.content);
+      return reply;
+    }
+
+    const baseUrl = resolveApiBaseUrl();
+    const headers = await buildRequestHeaders();
+
+    return new Promise<ChatMessage>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${baseUrl}/chat/stream`, true);
+      xhr.timeout = 120000;
+      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+      let seenLength = 0;
+      let sseBuffer = '';
+      let accumulated = '';
+      let finalId = `assistant-${Date.now()}`;
+      let finalWarning = medicalTriggered;
+      let streamError: string | null = null;
+
+      const processChunk = (rawChunk: string) => {
+        sseBuffer += rawChunk;
+        const lines = sseBuffer.split('\n');
+        sseBuffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr || payloadStr === '[DONE]') continue;
+          try {
+            const evt = JSON.parse(payloadStr);
+            if (evt.error) {
+              streamError = String(evt.error);
+            }
+            if (typeof evt.delta === 'string' && evt.delta.length > 0) {
+              accumulated += evt.delta;
+              onDelta(accumulated);
+            }
+            if (evt.done) {
+              if (evt.id) finalId = String(evt.id);
+              if (evt.isMedicalWarning || evt.safety_flag_triggered) {
+                finalWarning = true;
+              }
+            }
+          } catch {
+            // ignore partial JSON line
+          }
+        }
+      };
+
+      xhr.onprogress = () => {
+        const nextText = xhr.responseText || '';
+        if (nextText.length > seenLength) {
+          const chunk = nextText.slice(seenLength);
+          seenLength = nextText.length;
+          processChunk(chunk);
+        }
+      };
+
+      xhr.onload = () => {
+        const nextText = xhr.responseText || '';
+        if (nextText.length > seenLength) {
+          processChunk(nextText.slice(seenLength));
+        }
+        if (sseBuffer.trim()) {
+          processChunk('\n');
+        }
+
+        if (xhr.status === 404) {
+          // Older backend without /chat/stream -> fall back cleanly to /chat/message
+          this.sendChatMessage(messageText, context)
+            .then((res) => {
+              onDelta(res.content);
+              resolve(res);
+            })
+            .catch(reject);
+          return;
+        }
+
+        if (xhr.status >= 200 && xhr.status < 300 && !streamError && accumulated.trim()) {
+          resolve({
+            id: finalId,
+            sender: 'assistant',
+            content: accumulated.trim(),
+            timestamp: new Date().toISOString(),
+            isMedicalWarning: finalWarning,
+            safety_flag_triggered: finalWarning,
+          });
+        } else {
+          reject(new Error(streamError || `Chat stream error: HTTP ${xhr.status}`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error during chat stream'));
+      xhr.ontimeout = () => reject(new Error('Chat stream timed out'));
+
+      xhr.send(JSON.stringify({ message: messageText, user_context: context }));
+    });
   },
 
   /**

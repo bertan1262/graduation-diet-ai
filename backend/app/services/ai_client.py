@@ -9,9 +9,10 @@ Any network error, timeout, non-2xx status or malformed JSON raises AIServiceErr
 so endpoints only need to handle a single exception type.
 """
 
+import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Optional, Tuple
 
 import httpx
 
@@ -78,6 +79,53 @@ async def request_food_detection(payload: Dict[str, Any], request_id: str = "") 
     if not isinstance(data.get("detected_items"), list):
         raise AIServiceError("AI service response is missing the 'detected_items' list")
     return data
+
+
+async def stream_chat_completion(payload: Dict[str, Any]) -> AsyncIterator[Tuple[str, str]]:
+    """
+    Streams `(delta, model)` chunks from `{AI_SERVICE_URL}{AI_CHAT_PATH}/stream`.
+    Raises AIServiceError on network failure or stream error event.
+    """
+    stream_path = f"{settings.AI_CHAT_PATH.rstrip('/')}/stream"
+    request_id = str(payload.get("request_id", ""))
+    headers = {"X-Request-ID": request_id} if request_id else {}
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.AI_SERVICE_URL,
+            timeout=httpx.Timeout(settings.AI_SERVICE_TIMEOUT_SECONDS, connect=10.0),
+        ) as client:
+            async with client.stream("POST", stream_path, json=payload, headers=headers) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    stripped = line.strip()
+                    if not stripped.startswith("data:"):
+                        continue
+                    raw = stripped[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("error"):
+                        raise AIServiceError(str(event["error"]))
+                    if event.get("done"):
+                        break
+                    delta = event.get("delta")
+                    if isinstance(delta, str) and delta:
+                        yield delta, str(event.get("model") or "local-llm")
+    except AIServiceError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise AIServiceError(f"AI stream timed out after {settings.AI_SERVICE_TIMEOUT_SECONDS}s") from exc
+    except httpx.HTTPStatusError as exc:
+        raise AIServiceError(f"AI stream returned HTTP {exc.response.status_code}") from exc
+    except httpx.HTTPError as exc:
+        raise AIServiceError(f"AI stream unreachable: {exc.__class__.__name__}") from exc
 
 
 async def check_ai_service_health() -> bool:
