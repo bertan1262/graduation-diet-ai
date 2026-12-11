@@ -14,25 +14,144 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
-import { AppIcon } from '../common/AppIcon';
+import { DietaryGoal, PlanIntensity, PlanProteinLevel } from '../../types';
 import {
-  CALORIE_PRESETS,
-  STYLE_NOTE_CHIPS,
-  getClosestCaloriePreset,
-} from './planUtils';
+  computeAutoTargetKcal,
+  estimatePlanProteinGrams,
+  normalizePlanGoal,
+} from '../../utils/dietPlanEngine';
+import { AppIcon } from '../common/AppIcon';
+import { STYLE_NOTE_CHIPS, getClosestCaloriePreset } from './planUtils';
 
 export interface NewPlanSheetProps {
   visible: boolean;
   defaultTargetCalories: number;
+  dietaryGoal?: DietaryGoal;
+  gender?: 'male' | 'female';
+  defaultIntensity?: PlanIntensity;
+  defaultProteinLevel?: PlanProteinLevel;
   isGenerating: boolean;
   isDarkMode: boolean;
   onClose: () => void;
-  onSubmit: (opts: { targetKcal: number; styleNote?: string }) => Promise<void>;
+  onSubmit: (opts: {
+    intensity: PlanIntensity;
+    proteinLevel: PlanProteinLevel;
+    styleNote?: string;
+  }) => Promise<void>;
 }
+
+interface IntensityOption {
+  value: PlanIntensity;
+  title: string;
+  subtitle: string;
+  deltaLabel: string;
+  recommended?: boolean;
+}
+
+interface ProteinOption {
+  value: PlanProteinLevel;
+  title: string;
+  subtitle: string;
+}
+
+function getIntensityOptions(goal?: DietaryGoal): IntensityOption[] {
+  const normalized = normalizePlanGoal(goal);
+  if (normalized === 'lose_weight') {
+    return [
+      {
+        value: 'light',
+        title: 'Hafif',
+        subtitle: 'Yumuşak ve sürdürülebilir tempo',
+        deltaLabel: '+150 kcal',
+      },
+      {
+        value: 'moderate',
+        title: 'Dengeli',
+        subtitle: 'Profil hedefine tam uyumlu denge',
+        deltaLabel: 'Profil hedefi',
+        recommended: true,
+      },
+      {
+        value: 'aggressive',
+        title: 'Yoğun',
+        subtitle: 'Daha hızlı kalori açığı odaklı',
+        deltaLabel: '-250 kcal',
+      },
+    ];
+  }
+
+  if (normalized === 'gain_muscle') {
+    return [
+      {
+        value: 'light',
+        title: 'Hafif',
+        subtitle: 'Temiz ve kontrollü hacim artışı',
+        deltaLabel: '-100 kcal',
+      },
+      {
+        value: 'moderate',
+        title: 'Dengeli',
+        subtitle: 'Profil hedefine tam uyumlu artış',
+        deltaLabel: 'Profil hedefi',
+        recommended: true,
+      },
+      {
+        value: 'aggressive',
+        title: 'Yoğun',
+        subtitle: 'Yüksek enerji ve güçlü kas artışı',
+        deltaLabel: '+250 kcal',
+      },
+    ];
+  }
+
+  return [
+    {
+      value: 'light',
+      title: 'Hafif',
+      subtitle: 'Rahat ve esnek günlük koruma',
+      deltaLabel: 'Esnek',
+    },
+    {
+      value: 'moderate',
+      title: 'Dengeli',
+      subtitle: 'Profil hedefine tam uyumlu koruma',
+      deltaLabel: 'Profil hedefi',
+      recommended: true,
+    },
+    {
+      value: 'aggressive',
+      title: 'Yoğun',
+      subtitle: 'Daha sıkı porsiyon ve form kontrolü',
+      deltaLabel: '-150 kcal',
+    },
+  ];
+}
+
+const PROTEIN_OPTIONS: readonly ProteinOption[] = [
+  {
+    value: 'standard',
+    title: 'Standart',
+    subtitle: 'Dengeli günlük klinik dağılım',
+  },
+  {
+    value: 'high',
+    title: 'Yüksek Protein',
+    subtitle: 'Uzun tokluk ve kas kütlesi koruması',
+  },
+  {
+    value: 'extra_high',
+    title: 'Çok Yüksek (Sporcu)',
+    subtitle: 'Yoğun antrenman ve kas onarımı',
+  },
+] as const;
 
 export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
   visible,
   defaultTargetCalories,
+  dietaryGoal = 'maintenance',
+  gender,
+  defaultIntensity = 'moderate',
+  defaultProteinLevel = 'standard',
   isGenerating,
   isDarkMode,
   onClose,
@@ -41,18 +160,52 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
-  const defaultPreset = useMemo(
-    () => getClosestCaloriePreset(defaultTargetCalories),
-    [defaultTargetCalories]
-  );
-  const [selectedKcalOverride, setSelectedKcalOverride] = useState<number | null>(null);
+  const [intensityOverride, setIntensityOverride] = useState<PlanIntensity | null>(null);
+  const [proteinOverride, setProteinOverride] = useState<PlanProteinLevel | null>(null);
   const [selectedChips, setSelectedChips] = useState<string[]>([]);
   const [customNote, setCustomNote] = useState('');
 
-  const selectedKcal = selectedKcalOverride ?? defaultPreset;
+  const selectedIntensity = intensityOverride ?? defaultIntensity;
+  const selectedProteinLevel = proteinOverride ?? defaultProteinLevel;
+
+  const intensityOptions = useMemo(
+    () => getIntensityOptions(dietaryGoal),
+    [dietaryGoal]
+  );
+
+  const autoRawTargetKcal = useMemo(
+    () =>
+      computeAutoTargetKcal(
+        defaultTargetCalories,
+        dietaryGoal,
+        selectedIntensity,
+        gender
+      ),
+    [defaultTargetCalories, dietaryGoal, selectedIntensity, gender]
+  );
+
+  const autoPresetKcal = useMemo(
+    () => getClosestCaloriePreset(autoRawTargetKcal),
+    [autoRawTargetKcal]
+  );
+
+  const estimatedProteinG = useMemo(
+    () => estimatePlanProteinGrams(autoPresetKcal, selectedProteinLevel),
+    [autoPresetKcal, selectedProteinLevel]
+  );
+
+  const proteinEstimatesByLevel = useMemo(
+    () => ({
+      standard: estimatePlanProteinGrams(autoPresetKcal, 'standard'),
+      high: estimatePlanProteinGrams(autoPresetKcal, 'high'),
+      extra_high: estimatePlanProteinGrams(autoPresetKcal, 'extra_high'),
+    }),
+    [autoPresetKcal]
+  );
 
   const resetForm = () => {
-    setSelectedKcalOverride(null);
+    setIntensityOverride(null);
+    setProteinOverride(null);
     setSelectedChips([]);
     setCustomNote('');
   };
@@ -80,12 +233,14 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
       parts.push(trimmedCustom);
     }
     const combinedNote = parts.join(', ').slice(0, 200).trim();
-    const targetKcal = selectedKcal;
+    const chosenIntensity = selectedIntensity;
+    const chosenProtein = selectedProteinLevel;
 
     resetForm();
     onClose();
     void onSubmit({
-      targetKcal,
+      intensity: chosenIntensity,
+      proteinLevel: chosenProtein,
       styleNote: combinedNote.length > 0 ? combinedNote : undefined,
     });
   };
@@ -98,7 +253,7 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
       onRequestClose={handleRequestClose}
     >
       <View style={styles.modalRoot}>
-        {/* Explicit backdrop (RN 0.88 safe - no StyleSheet.absoluteFillObject) */}
+        {/* Explicit absolute backdrop (RN 0.88 safe) */}
         <TouchableOpacity
           style={styles.backdrop}
           activeOpacity={1}
@@ -125,7 +280,7 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
                 <View style={{ flex: 1 }}>
                   <Text style={styles.sheetTitle}>Yeni Günlük Plan Oluştur</Text>
                   <Text style={styles.sheetSubtitle}>
-                    6 öğünlük kişisel beslenme planı
+                    6 öğünlük kişisel klinik beslenme planı
                   </Text>
                 </View>
               </View>
@@ -144,47 +299,187 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.scrollContent}
             >
-              {/* Calorie Presets */}
-              <View style={styles.sectionBlock}>
-                <View style={styles.sectionLabelRow}>
-                  <Text style={styles.sectionLabel}>Günlük Kalori Hedefi</Text>
-                  <Text style={styles.profileHint}>
-                    Profil hedefin: {Math.round(defaultTargetCalories)} kcal
-                  </Text>
+              {/* Auto-Selected Calorie Target Summary Card */}
+              <View style={styles.autoTargetCard}>
+                <View style={styles.autoTargetHeader}>
+                  <View style={styles.autoTargetEyebrow}>
+                    <AppIcon
+                      name="target"
+                      size={13}
+                      color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
+                    />
+                    <Text style={styles.autoTargetEyebrowText}>
+                      OTOMATİK KALORİ HEDEFİ
+                    </Text>
+                  </View>
+                  <View style={styles.autoBadge}>
+                    <Text style={styles.autoBadgeText}>Otomatik</Text>
+                  </View>
                 </View>
 
-                <View style={styles.chipsGrid}>
-                  {CALORIE_PRESETS.map((kcal) => {
-                    const active = selectedKcal === kcal;
+                <View style={styles.autoMetricsRow}>
+                  <View style={styles.autoMetricBlock}>
+                    <Text style={styles.autoKcalValue}>
+                      {autoPresetKcal}
+                      <Text style={styles.autoKcalUnit}> kcal</Text>
+                    </Text>
+                    <Text style={styles.autoMetricCaption}>
+                      Günlük plan seviyesi
+                    </Text>
+                  </View>
+
+                  <View style={styles.autoMetricDivider} />
+
+                  <View style={styles.autoMetricBlock}>
+                    <Text style={styles.autoProteinValue}>
+                      ~{estimatedProteinG}g
+                    </Text>
+                    <Text style={styles.autoMetricCaption}>
+                      Tahmini günlük protein
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.autoTargetNote}>
+                  Profil hedefin ve yoğunluğa göre otomatik seçilir • 1200–3000 kcal
+                </Text>
+              </View>
+
+              {/* Prompt 1: Plan Yoğunluğu */}
+              <View style={styles.sectionBlock}>
+                <Text style={styles.sectionLabel}>Plan Yoğunluğu</Text>
+                <View style={styles.optionCardsList}>
+                  {intensityOptions.map((opt) => {
+                    const active = selectedIntensity === opt.value;
                     return (
                       <TouchableOpacity
-                        key={kcal}
+                        key={opt.value}
                         style={[
-                          styles.kcalChip,
-                          active && styles.kcalChipActive,
+                          styles.optionCard,
+                          active && styles.optionCardActive,
                         ]}
                         onPress={() => {
                           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                          setSelectedKcalOverride(kcal);
+                          setIntensityOverride(opt.value);
                         }}
                         disabled={busy}
-                        activeOpacity={0.8}
+                        activeOpacity={0.82}
                       >
-                        <Text
-                          style={[
-                            styles.kcalChipText,
-                            active && styles.kcalChipTextActive,
-                          ]}
-                        >
-                          {kcal} kcal
-                        </Text>
+                        <View style={styles.optionCardLeft}>
+                          <View style={styles.optionTitleRow}>
+                            <Text
+                              style={[
+                                styles.optionTitle,
+                                active && styles.optionTitleActive,
+                              ]}
+                            >
+                              {opt.title}
+                            </Text>
+                            {opt.recommended && (
+                              <View style={styles.recommendedPill}>
+                                <Text style={styles.recommendedPillText}>Önerilen</Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.optionSubtitle}>{opt.subtitle}</Text>
+                        </View>
+
+                        <View style={styles.optionCardRight}>
+                          <View
+                            style={[
+                              styles.deltaChip,
+                              active && styles.deltaChipActive,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.deltaChipText,
+                                active && styles.deltaChipTextActive,
+                              ]}
+                            >
+                              {opt.deltaLabel}
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.radioOuter,
+                              active && styles.radioOuterActive,
+                            ]}
+                          >
+                            {active && <View style={styles.radioInner} />}
+                          </View>
+                        </View>
                       </TouchableOpacity>
                     );
                   })}
                 </View>
               </View>
 
-              {/* Style Preference Quick Chips */}
+              {/* Prompt 2: Protein Seviyesi */}
+              <View style={styles.sectionBlock}>
+                <Text style={styles.sectionLabel}>Protein Seviyesi</Text>
+                <View style={styles.optionCardsList}>
+                  {PROTEIN_OPTIONS.map((opt) => {
+                    const active = selectedProteinLevel === opt.value;
+                    const grams = proteinEstimatesByLevel[opt.value];
+                    return (
+                      <TouchableOpacity
+                        key={opt.value}
+                        style={[
+                          styles.optionCard,
+                          active && styles.optionCardActive,
+                        ]}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                          setProteinOverride(opt.value);
+                        }}
+                        disabled={busy}
+                        activeOpacity={0.82}
+                      >
+                        <View style={styles.optionCardLeft}>
+                          <Text
+                            style={[
+                              styles.optionTitle,
+                              active && styles.optionTitleActive,
+                            ]}
+                          >
+                            {opt.title}
+                          </Text>
+                          <Text style={styles.optionSubtitle}>{opt.subtitle}</Text>
+                        </View>
+
+                        <View style={styles.optionCardRight}>
+                          <View
+                            style={[
+                              styles.proteinChip,
+                              active && styles.proteinChipActive,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.proteinChipText,
+                                active && styles.proteinChipTextActive,
+                              ]}
+                            >
+                              ~{grams}g/gün
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.radioOuter,
+                              active && styles.radioOuterActive,
+                            ]}
+                          >
+                            {active && <View style={styles.radioInner} />}
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Optional Style Preference Quick Chips */}
               <View style={styles.sectionBlock}>
                 <Text style={styles.sectionLabel}>Beslenme Tarzı (İsteğe Bağlı)</Text>
                 <View style={styles.chipsGrid}>
@@ -223,7 +518,7 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
                 </View>
               </View>
 
-              {/* Free-text Style Note */}
+              {/* Optional Free-text Style Note */}
               <View style={styles.sectionBlock}>
                 <Text style={styles.sectionLabel}>Ek Not</Text>
                 <TextInput
@@ -279,7 +574,7 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     sheetWrapper: {
       width: '100%',
-      maxHeight: '86%',
+      maxHeight: '90%',
     },
     sheet: {
       backgroundColor: theme.surface,
@@ -340,48 +635,214 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     scrollContent: {
       paddingBottom: Spacing.md,
     },
-    sectionBlock: {
+    autoTargetCard: {
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.1)' : '#ECFDF5',
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.32)' : '#A7F3D0',
+      borderRadius: BorderRadius.xl,
+      padding: Spacing.md,
       marginBottom: Spacing.md + 2,
     },
-    sectionLabelRow: {
+    autoTargetHeader: {
       flexDirection: 'row',
-      justifyContent: 'space-between',
       alignItems: 'center',
+      justifyContent: 'space-between',
       marginBottom: Spacing.sm,
+    },
+    autoTargetEyebrow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+    },
+    autoTargetEyebrowText: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 0.6,
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    autoBadge: {
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 2,
+      borderRadius: BorderRadius.full,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.22)' : '#FFFFFF',
+    },
+    autoBadgeText: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '700',
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    autoMetricsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginBottom: Spacing.xs + 2,
+    },
+    autoMetricBlock: {
+      flex: 1,
+    },
+    autoMetricDivider: {
+      width: 1,
+      height: 34,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.28)' : '#A7F3D0',
+      marginHorizontal: Spacing.md,
+    },
+    autoKcalValue: {
+      ...Typography.h2,
+      fontSize: 22,
+      color: theme.textPrimary,
+    },
+    autoKcalUnit: {
+      ...Typography.captionBold,
+      fontSize: 13,
+      color: theme.textSecondary,
+    },
+    autoProteinValue: {
+      ...Typography.h2,
+      fontSize: 20,
+      color: isDarkMode ? '#60A5FA' : Colors.protein,
+    },
+    autoMetricCaption: {
+      ...Typography.tiny,
+      fontSize: 11,
+      color: theme.textSecondary,
+      marginTop: 1,
+    },
+    autoTargetNote: {
+      ...Typography.tiny,
+      fontSize: 11,
+      color: theme.textMuted,
+      marginTop: 2,
+    },
+    sectionBlock: {
+      marginBottom: Spacing.md + 2,
     },
     sectionLabel: {
       ...Typography.captionBold,
       color: theme.textPrimary,
-      marginBottom: Spacing.xs + 2,
+      marginBottom: Spacing.sm,
     },
-    profileHint: {
+    optionCardsList: {
+      gap: Spacing.xs + 2,
+    },
+    optionCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: Spacing.sm,
+      paddingHorizontal: Spacing.md,
+      paddingVertical: Spacing.sm + 3,
+      borderRadius: BorderRadius.lg,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    optionCardActive: {
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#F0FDF4',
+      borderColor: theme.primary,
+    },
+    optionCardLeft: {
+      flex: 1,
+    },
+    optionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    optionTitle: {
+      ...Typography.bodyBold,
+      fontSize: 14,
+      color: theme.textPrimary,
+    },
+    optionTitleActive: {
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    recommendedPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: BorderRadius.full,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.25)' : Colors.primaryLight,
+    },
+    recommendedPillText: {
       ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '700',
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    optionSubtitle: {
+      ...Typography.tiny,
+      fontSize: 11,
       color: theme.textMuted,
+      marginTop: 2,
+    },
+    optionCardRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      flexShrink: 0,
+    },
+    deltaChip: {
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 3,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    deltaChipActive: {
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.2)' : '#FFFFFF',
+      borderColor: theme.primary,
+    },
+    deltaChipText: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '700',
+      color: theme.textSecondary,
+    },
+    deltaChipTextActive: {
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    proteinChip: {
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 3,
+      borderRadius: BorderRadius.full,
+      backgroundColor: isDarkMode ? 'rgba(59, 130, 246, 0.16)' : Colors.proteinLight,
+    },
+    proteinChipActive: {
+      backgroundColor: isDarkMode ? 'rgba(59, 130, 246, 0.28)' : Colors.proteinLight,
+    },
+    proteinChipText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? '#93C5FD' : Colors.protein,
+    },
+    proteinChipTextActive: {
+      color: isDarkMode ? '#BFDBFE' : Colors.protein,
+    },
+    radioOuter: {
+      width: 18,
+      height: 18,
+      borderRadius: BorderRadius.full,
+      borderWidth: 2,
+      borderColor: theme.borderDark,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    radioOuterActive: {
+      borderColor: theme.primary,
+    },
+    radioInner: {
+      width: 9,
+      height: 9,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.primary,
     },
     chipsGrid: {
       flexDirection: 'row',
       flexWrap: 'wrap',
       gap: Spacing.xs + 2,
-    },
-    kcalChip: {
-      paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.sm,
-      borderRadius: BorderRadius.full,
-      backgroundColor: theme.surfaceSubtle,
-      borderWidth: 1,
-      borderColor: theme.border,
-    },
-    kcalChipActive: {
-      backgroundColor: theme.primary,
-      borderColor: theme.primary,
-    },
-    kcalChipText: {
-      ...Typography.captionBold,
-      fontSize: 13,
-      color: theme.textSecondary,
-    },
-    kcalChipTextActive: {
-      color: theme.textInverse,
     },
     styleChip: {
       flexDirection: 'row',
@@ -407,7 +868,7 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
     textInput: {
-      minHeight: 74,
+      minHeight: 70,
       backgroundColor: theme.surfaceSubtle,
       borderRadius: BorderRadius.lg,
       borderWidth: 1,

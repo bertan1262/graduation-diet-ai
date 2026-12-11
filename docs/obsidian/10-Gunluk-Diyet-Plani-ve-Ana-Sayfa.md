@@ -25,8 +25,8 @@ Bu belge, **DietAI** ana sayfasında kullanıcıya sunulan **6 öğünlük klini
 
 Günlük diyet planı motoru, [[09-Klinik-Hesaplama-Web-Test-ve-Xcode-iOS-Rehberi]] belgesinde tanımlanan **Türkiye Besin Değişim Listesi** çekirdeğini (`backend/app/services/exchanges.py`) temel alır ve kalori/makro matematiğini tamamen deterministik katmanda tutar:
 
-1. **Hedef Kalori Çözümleme:** İstek gövdesindeki `target_kcal`, yoksa oturum açmış kullanıcının `user_profiles.target_calories` değeri, o da yoksa `2000 kcal` varsayılanı kullanılır.
-2. **Şablon Seçimi & Kalibrasyon:** `get_closest_preset(target)` ile en yakın klinik değişim şablonu (`1200–2200 kcal`) seçilir ve 0.5 porsiyonluk dengeli adımlarla toplam öğün kalorisi şablon hedefine ±%2 aralığında kalibre edilir.
+1. **Hedef Kalori Çözümleme & Otomatik Tempo Ayarı (`compute_auto_target_kcal`):** İstek gövdesindeki `target_kcal`, yoksa oturum açmış kullanıcının `user_profiles.target_calories` değeri, o da yoksa `2000 kcal` tabanı kullanılır. `goal` (`lose_weight` | `gain_muscle` | `maintain`) ve `intensity` (`light` | `moderate` | `aggressive`) değerlerine göre otomatik kalori deltası uygulanır; klinik alt sınır (erkek `1500 kcal`, kadın `1200 kcal`) ve üst sınır (`3000 kcal`) korunur.
+2. **Genişletilmiş Şablon Seçimi, Protein Seviyesi & Çift Yönlü Kalibrasyon:** `get_closest_preset(target)` ile `1200–3000 kcal` aralığındaki **11 klinik değişim şablonundan** (`1200, 1400, 1500, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000 kcal`) en yakını seçilir. `apply_protein_level_to_exchanges` ile `protein_level` (`standard` | `high` | `extra_high`) uygulanır (yüksek proteinlerde et, süt ve yumurta/peynir artırılıp ekmek ve yağ taban sınırları korunarak dengelenir) ve çift yönlü `_calibrate_exchange_counts` 0.5 porsiyonluk adımlarla toplam öğün kalorisini şablon hedefine ±%3 (garanti ±%5) aralığında kalibre ederken `standard < high < extra_high` protein artışını garanti eder.
 3. **Largest Remainder 6 Öğün Dağıtımı:** `auto_distribute_exchanges(...)` tüm değişimleri 0 artık bırakacak şekilde 6 sabit zaman dilimine dağıtır:
    - `breakfast` — **Sabah Kahvaltısı** (`08:00`)
    - `snack1` — **Ara Öğün 1** (`10:30`)
@@ -56,8 +56,8 @@ sequenceDiagram
     participant AI as "Yerel AI Servisi (LLM)"
     participant DB as "PostgreSQL (diet_plans)"
 
-    Client->>API: "POST /diet-plan/generate (target_kcal, style_note, risks)"
-    API->>Engine: "Hedef kalori -> Preset -> 6 Öğün Dağıtım & Makro Hesabı"
+    Client->>API: "POST /diet-plan/generate (target_kcal, goal, intensity, protein_level, style_note, risks)"
+    API->>Engine: "Auto-Target + 1200-3000 Preset + Protein Seviyesi + 6 Öğün Dağıtım"
     Engine->>AI: "Tek LLM Çağrısı (6 öğün + title + summary + 3 tips)"
     alt "AI Başarılı ve Geçerli JSON"
         AI-->>Engine: "Doğal Türkçe Yönergeler (ai_available=true)"
@@ -91,18 +91,21 @@ Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet
 | `PATCH` | `/api/v1/diet-plan/slot` | Zorunlu (`get_current_user`) | Aktif plandaki belirli bir öğünün (`slot_id`) `instructions` listesini doğrudan günceller; `exchanges`, `target_kcal`, `protein_g`, `carbs_g` ve `fat_g` alanlarını korur (aktif plan yoksa `404`). |
 | `GET` | `/api/v1/health` | Açık | Backend durumuna ek olarak `llm_server_reachable`, `has_loaded_model`, `loaded_models`, `active_chat_model`, `active_vision_model`, `base_api_url`, `ai_latency_ms` ve `ai_mock_fallback` tanılama alanlarını döndürür. |
 
-### Temel JSON Şeması (`DietPlan`)
+### Temel JSON Şeması (`DietPlan` & `DietPlanGenerateRequest`)
 
-- `id`: UUID (`str`)
-- `created_at`: ISO-8601 UTC zaman damgası (`str`)
-- `title`, `summary`, `tips` (3 madde), `style_note`
-- `target_kcal` (`float`), `preset_kcal` (`int`)
-- `slots` (6 adet `DietPlanSlot`):
-  - `slot_id`, `label`, `time`
-  - `target_kcal`, `protein_g`, `carbs_g`, `fat_g`
-  - `exchanges`: `[{ food_id, label, portions }]`
-  - `instructions`: `["..."]`
-- `ai_available` (`bool`), `model` (`str`)
+- **İstek (`DietPlanGenerateRequest`):** `target_kcal` (opsiyonel), `goal` (`"lose_weight"` | `"gain_muscle"` | `"maintain"`), `intensity` (`"light"` | `"moderate"` | `"aggressive"`, varsayılan `"moderate"`), `protein_level` (`"standard"` | `"high"` | `"extra_high"`, varsayılan `"standard"`), `gender`, `age`, `clinical_risks`, `style_note`
+- **Yanıt (`DietPlan`):**
+  - `id`: UUID (`str`)
+  - `created_at`: ISO-8601 UTC zaman damgası (`str`)
+  - `title`, `summary`, `tips` (3 madde), `style_note`
+  - `target_kcal` (`float`), `preset_kcal` (`int`, `1200–3000` arası 11 kademe)
+  - `intensity` (`"light"` | `"moderate"` | `"aggressive"`), `protein_level` (`"standard"` | `"high"` | `"extra_high"`)
+  - `slots` (6 adet `DietPlanSlot`):
+    - `slot_id`, `label`, `time`
+    - `target_kcal`, `protein_g`, `carbs_g`, `fat_g`
+    - `exchanges`: `[{ food_id, label, portions }]`
+    - `instructions`: `["..."]`
+  - `ai_available` (`bool`), `model` (`str`)
 
 ### Sohbet Bağlamı Genişlemesi (`UserDietContext.activePlan`) ve `[PLAN_SWAP]`
 
@@ -143,4 +146,4 @@ Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet
 - **Şemalar:** `backend/app/schemas/diet_plan.py`, `backend/app/schemas/chat.py` (`ActivePlanContext`)
 - **Servis & Prompt:** `backend/app/services/diet_plan.py`, `backend/app/services/prompt_builder.py`
 - **Router:** `backend/app/api/v1/endpoints/diet_plan.py`
-- **Testler:** `backend/tests/test_diet_plan.py` (mock AI + deterministik yedek kalori sapması ±%5 doğrulaması, DB aktif plan devri, tek öğün yenileme değişim koruması ve sohbet prompt enjeksiyonu)
+- **Testler:** `backend/tests/test_diet_plan.py` (11 kademe `1200–3000 kcal` preset ±%5 kalibrasyonu, `intensity` + `goal` otomatik hedef kalori alt/üst sınırları, `standard < high < extra_high` protein monotonluğu, DB aktif plan devri, tek öğün yenileme değişim koruması ve sohbet prompt enjeksiyonu)

@@ -2051,6 +2051,26 @@
             "exclusiveMinimum": 0.0,
             "title": "Preset Kcal"
           },
+          "intensity": {
+            "type": "string",
+            "enum": [
+              "light",
+              "moderate",
+              "aggressive"
+            ],
+            "title": "Intensity",
+            "default": "moderate"
+          },
+          "protein_level": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "high",
+              "extra_high"
+            ],
+            "title": "Protein Level",
+            "default": "standard"
+          },
           "summary": {
             "type": "string",
             "title": "Summary"
@@ -2197,6 +2217,42 @@
               }
             ],
             "title": "Clinical Risks"
+          },
+          "intensity": {
+            "type": "string",
+            "enum": [
+              "light",
+              "moderate",
+              "aggressive"
+            ],
+            "title": "Intensity",
+            "default": "moderate"
+          },
+          "protein_level": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "high",
+              "extra_high"
+            ],
+            "title": "Protein Level",
+            "default": "standard"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lose_weight",
+                  "gain_muscle",
+                  "maintain"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
           }
         },
         "type": "object",

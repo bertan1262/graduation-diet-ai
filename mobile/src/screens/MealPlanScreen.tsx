@@ -16,6 +16,7 @@ import { apiService } from '../services/api';
 import { MealType, MealRecipe, DayPlan, DietPlanSlotId } from '../types';
 import { AppIcon } from '../components/common/AppIcon';
 import { NewPlanSheet, formatExchangePortions } from '../components/plan';
+import { formatPlanProfileBadge } from '../components/plan/planUtils';
 import { matchUserAllergens } from '../utils/allergenMatcher';
 import {
   getCurrentWeekDays,
@@ -447,6 +448,8 @@ export const MealPlanScreen: React.FC = () => {
   const regeneratePlanSlot = useDietStore((state) => state.regeneratePlanSlot);
   const markSlotEaten = useDietStore((state) => state.markSlotEaten);
   const unmarkSlotEaten = useDietStore((state) => state.unmarkSlotEaten);
+  const preferredPlanIntensity = useDietStore((state) => state.preferredPlanIntensity);
+  const preferredPlanProteinLevel = useDietStore((state) => state.preferredPlanProteinLevel);
   const theme = getThemeColors(isDarkMode);
 
   const [isNewPlanSheetOpen, setIsNewPlanSheetOpen] = useState(false);
@@ -821,6 +824,10 @@ export const MealPlanScreen: React.FC = () => {
     );
   };
 
+  const activeClinicalProfileBadge = activeDietPlan
+    ? formatPlanProfileBadge(activeDietPlan.intensity, activeDietPlan.proteinLevel)
+    : null;
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView
@@ -875,6 +882,36 @@ export const MealPlanScreen: React.FC = () => {
                   ? `${activeDietPlan.title} • ${activeDietPlan.targetKcal} kcal`
                   : '6 öğünlük Türkiye Besin Değişim Listesi planı'}
               </Text>
+              {Boolean(activeClinicalProfileBadge) && (
+                <View
+                  style={[
+                    styles.clinicalProfileBadge,
+                    {
+                      backgroundColor: isDarkMode
+                        ? 'rgba(16, 185, 129, 0.14)'
+                        : '#ECFDF5',
+                      borderColor: isDarkMode
+                        ? 'rgba(16, 185, 129, 0.32)'
+                        : '#A7F3D0',
+                    },
+                  ]}
+                >
+                  <AppIcon
+                    name="target"
+                    size={10}
+                    color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
+                    strokeWidth={2.2}
+                  />
+                  <Text
+                    style={[
+                      styles.clinicalProfileBadgeText,
+                      { color: isDarkMode ? '#6EE7B7' : Colors.primaryDark },
+                    ]}
+                  >
+                    {activeClinicalProfileBadge}
+                  </Text>
+                </View>
+              )}
             </View>
           </View>
 
@@ -1281,6 +1318,10 @@ export const MealPlanScreen: React.FC = () => {
       <NewPlanSheet
         visible={isNewPlanSheetOpen}
         defaultTargetCalories={userProfile.targetCalories}
+        dietaryGoal={userProfile.dietaryGoal}
+        gender={userProfile.gender}
+        defaultIntensity={preferredPlanIntensity}
+        defaultProteinLevel={preferredPlanProteinLevel}
         isGenerating={dietPlanStatus === 'generating'}
         isDarkMode={isDarkMode}
         onClose={() => setIsNewPlanSheetOpen(false)}
@@ -1348,6 +1389,22 @@ const styles = StyleSheet.create({
   clinicalSectionSub: {
     ...Typography.tiny,
     marginTop: 2,
+  },
+  clinicalProfileBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    marginTop: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+  },
+  clinicalProfileBadgeText: {
+    ...Typography.tiny,
+    fontSize: 10,
+    fontWeight: '700',
   },
   clinicalRegeneratePlanBtn: {
     flexDirection: 'row',

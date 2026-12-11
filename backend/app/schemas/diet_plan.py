@@ -3,6 +3,9 @@ from typing import Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 DietPlanSlotId = Literal["breakfast", "snack1", "lunch", "snack2", "dinner", "snack3"]
+PlanIntensity = Literal["light", "moderate", "aggressive"]
+PlanProteinLevel = Literal["standard", "high", "extra_high"]
+PlanGoal = Literal["lose_weight", "gain_muscle", "maintain"]
 
 
 class DietPlanExchange(BaseModel):
@@ -29,6 +32,8 @@ class DietPlan(BaseModel):
     title: str
     target_kcal: float = Field(..., gt=0.0)
     preset_kcal: int = Field(..., gt=0)
+    intensity: PlanIntensity = "moderate"
+    protein_level: PlanProteinLevel = "standard"
     summary: str
     tips: List[str] = Field(default_factory=list)
     style_note: Optional[str] = None
@@ -43,6 +48,9 @@ class DietPlanGenerateRequest(BaseModel):
     gender: Optional[Literal["male", "female"]] = None
     age: Optional[int] = Field(default=None, gt=0, le=120)
     clinical_risks: Optional[Dict[str, bool]] = None
+    intensity: PlanIntensity = "moderate"
+    protein_level: PlanProteinLevel = "standard"
+    goal: Optional[PlanGoal] = None
 
 
 class DietPlanRegenerateSlotRequest(BaseModel):

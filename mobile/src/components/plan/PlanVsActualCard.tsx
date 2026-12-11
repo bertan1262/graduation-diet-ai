@@ -1,16 +1,18 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { DietPlan, DietPlanSlotId, LoggedMealItem, MealType } from '../../types';
 import { AppIcon } from '../common/AppIcon';
+import { ChevronIcon } from './planUtils';
 
 export interface PlanVsActualCardProps {
   plan: DietPlan;
   todayMeals: LoggedMealItem[];
   todayCompletions: Partial<Record<DietPlanSlotId, string>>;
   isDarkMode: boolean;
+  defaultExpanded?: boolean;
   onAskDietitian?: (prompt: string) => void;
 }
 
@@ -33,10 +35,17 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
   todayMeals,
   todayCompletions,
   isDarkMode,
+  defaultExpanded = false,
   onAskDietitian,
 }) => {
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
+  const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+
+  const toggleExpanded = () => {
+    Haptics.selectionAsync().catch(() => {});
+    setIsExpanded((prev) => !prev);
+  };
 
   const {
     rows,
@@ -164,8 +173,12 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
 
   return (
     <View style={styles.card}>
-      {/* Header */}
-      <View style={styles.headerRow}>
+      {/* Collapsible Header */}
+      <TouchableOpacity
+        style={styles.headerRow}
+        onPress={toggleExpanded}
+        activeOpacity={0.78}
+      >
         <View style={styles.headerLeft}>
           <View style={styles.eyebrowRow}>
             <AppIcon name="scale" size={13} color={theme.info} />
@@ -173,44 +186,59 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
           </View>
           <Text style={styles.title}>Günlük Plan Uyumu</Text>
           <Text style={styles.subtitle}>
-            {completedSlots}/{plan.slots.length} plan öğünü • {totalActual} / {totalPlanned} kcal
+            {totalActual} / {totalPlanned} kcal • {completedSlots}/{plan.slots.length} öğün
           </Text>
         </View>
 
-        <View
-          style={[
-            styles.adherenceBadge,
-            {
-              backgroundColor: isOverTotal
-                ? isDarkMode
-                  ? 'rgba(239, 68, 68, 0.2)'
-                  : '#FEE2E2'
-                : isDarkMode
-                ? theme.primaryMuted
-                : Colors.primaryLight,
-            },
-          ]}
-        >
-          <Text
+        <View style={styles.headerRight}>
+          <View
             style={[
-              styles.adherenceValue,
+              styles.adherencePill,
               {
-                color: isOverTotal
-                  ? Colors.danger
+                backgroundColor: isOverTotal
+                  ? isDarkMode
+                    ? 'rgba(239, 68, 68, 0.2)'
+                    : '#FEE2E2'
                   : isDarkMode
-                  ? theme.primary
-                  : Colors.primaryDark,
+                  ? theme.primaryMuted
+                  : Colors.primaryLight,
               },
             ]}
           >
-            %{adherencePercent}
-          </Text>
-          <Text style={styles.adherenceLabel}>Uyum</Text>
-        </View>
-      </View>
+            <Text
+              style={[
+                styles.adherencePillText,
+                {
+                  color: isOverTotal
+                    ? Colors.danger
+                    : isDarkMode
+                    ? theme.primary
+                    : Colors.primaryDark,
+                },
+              ]}
+            >
+              %{adherencePercent} Uyum
+            </Text>
+          </View>
 
-      {/* Overall Adherence Bar */}
-      <View style={styles.overallBarTrack}>
+          <View style={styles.togglePill}>
+            <Text style={styles.toggleText}>{isExpanded ? 'Gizle' : 'Göster'}</Text>
+            <ChevronIcon
+              size={15}
+              color={isDarkMode ? theme.primary : Colors.primaryDark}
+              direction={isExpanded ? 'up' : 'down'}
+            />
+          </View>
+        </View>
+      </TouchableOpacity>
+
+      {/* Overall Adherence Bar (always visible) */}
+      <View
+        style={[
+          styles.overallBarTrack,
+          !isExpanded && styles.overallBarTrackCollapsed,
+        ]}
+      >
         <View
           style={[
             styles.overallBarFill,
@@ -222,97 +250,101 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
         />
       </View>
 
-      {/* Legend */}
-      <View style={styles.legendRow}>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: theme.borderDark }]} />
-          <Text style={styles.legendText}>Planlanan (kcal)</Text>
-        </View>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: theme.primary }]} />
-          <Text style={styles.legendText}>Gerçekleşen (kcal)</Text>
-        </View>
-      </View>
-
-      {/* Per-Category Side-by-Side Comparison */}
-      <View style={styles.rowsContainer}>
-        {rows.map((row) => {
-          const maxScale = Math.max(row.plannedKcal, row.actualKcal, 1);
-          const plannedWidth = Math.round((row.plannedKcal / maxScale) * 100);
-          const actualWidth = Math.round((row.actualKcal / maxScale) * 100);
-          const diff = row.actualKcal - row.plannedKcal;
-          const isOverRow = row.plannedKcal > 0 && row.actualKcal > row.plannedKcal * 1.15;
-          const barColor = isOverRow
-            ? Colors.danger
-            : row.actualKcal > 0
-            ? theme.primary
-            : theme.border;
-
-          return (
-            <View key={row.mealType} style={styles.categoryRow}>
-              <View style={styles.categoryTopRow}>
-                <Text style={styles.categoryLabel}>{row.label}</Text>
-                <View style={styles.categoryNumbers}>
-                  <Text style={styles.actualNumber}>{row.actualKcal}</Text>
-                  <Text style={styles.plannedNumber}> / {row.plannedKcal} kcal</Text>
-                  {row.actualKcal > 0 && (
-                    <Text
-                      style={[
-                        styles.deltaText,
-                        {
-                          color: isOverRow
-                            ? Colors.danger
-                            : Math.abs(diff) <= 50
-                            ? theme.primary
-                            : theme.textMuted,
-                        },
-                      ]}
-                    >
-                      {diff > 0 ? ` (+${diff})` : diff < 0 ? ` (${diff})` : ' (Tam)'}
-                    </Text>
-                  )}
-                </View>
-              </View>
-
-              {/* Stacked comparison bars */}
-              <View style={styles.dualBarWrap}>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.plannedBar,
-                      { width: `${plannedWidth}%` },
-                    ]}
-                  />
-                </View>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.actualBar,
-                      { width: `${actualWidth}%`, backgroundColor: barColor },
-                    ]}
-                  />
-                </View>
-              </View>
+      {isExpanded && (
+        <>
+          {/* Legend */}
+          <View style={styles.legendRow}>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.borderDark }]} />
+              <Text style={styles.legendText}>Planlanan (kcal)</Text>
             </View>
-          );
-        })}
-      </View>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: theme.primary }]} />
+              <Text style={styles.legendText}>Gerçekleşen (kcal)</Text>
+            </View>
+          </View>
 
-      {/* Balance Day CTA when adherence < 75% or any category > 20% over target */}
-      {shouldShowBalanceCta && (
-        <TouchableOpacity
-          style={styles.balanceCtaPill}
-          onPress={handleBalancePress}
-          activeOpacity={0.8}
-        >
-          <AppIcon
-            name="chat"
-            size={14}
-            color={isDarkMode ? '#FCD34D' : '#B45309'}
-            strokeWidth={2.2}
-          />
-          <Text style={styles.balanceCtaText}>Günü Dengele • Danışmana Sor</Text>
-        </TouchableOpacity>
+          {/* Per-Category Side-by-Side Comparison */}
+          <View style={styles.rowsContainer}>
+            {rows.map((row) => {
+              const maxScale = Math.max(row.plannedKcal, row.actualKcal, 1);
+              const plannedWidth = Math.round((row.plannedKcal / maxScale) * 100);
+              const actualWidth = Math.round((row.actualKcal / maxScale) * 100);
+              const diff = row.actualKcal - row.plannedKcal;
+              const isOverRow = row.plannedKcal > 0 && row.actualKcal > row.plannedKcal * 1.15;
+              const barColor = isOverRow
+                ? Colors.danger
+                : row.actualKcal > 0
+                ? theme.primary
+                : theme.border;
+
+              return (
+                <View key={row.mealType} style={styles.categoryRow}>
+                  <View style={styles.categoryTopRow}>
+                    <Text style={styles.categoryLabel}>{row.label}</Text>
+                    <View style={styles.categoryNumbers}>
+                      <Text style={styles.actualNumber}>{row.actualKcal}</Text>
+                      <Text style={styles.plannedNumber}> / {row.plannedKcal} kcal</Text>
+                      {row.actualKcal > 0 && (
+                        <Text
+                          style={[
+                            styles.deltaText,
+                            {
+                              color: isOverRow
+                                ? Colors.danger
+                                : Math.abs(diff) <= 50
+                                ? theme.primary
+                                : theme.textMuted,
+                            },
+                          ]}
+                        >
+                          {diff > 0 ? ` (+${diff})` : diff < 0 ? ` (${diff})` : ' (Tam)'}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+
+                  {/* Stacked comparison bars */}
+                  <View style={styles.dualBarWrap}>
+                    <View style={styles.barTrack}>
+                      <View
+                        style={[
+                          styles.plannedBar,
+                          { width: `${plannedWidth}%` },
+                        ]}
+                      />
+                    </View>
+                    <View style={styles.barTrack}>
+                      <View
+                        style={[
+                          styles.actualBar,
+                          { width: `${actualWidth}%`, backgroundColor: barColor },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+
+          {/* Balance Day CTA when adherence < 75% or any category > 20% over target */}
+          {shouldShowBalanceCta && (
+            <TouchableOpacity
+              style={styles.balanceCtaPill}
+              onPress={handleBalancePress}
+              activeOpacity={0.8}
+            >
+              <AppIcon
+                name="chat"
+                size={14}
+                color={isDarkMode ? '#FCD34D' : '#B45309'}
+                strokeWidth={2.2}
+              />
+              <Text style={styles.balanceCtaText}>Günü Dengele • Danışmana Sor</Text>
+            </TouchableOpacity>
+          )}
+        </>
       )}
     </View>
   );
@@ -361,29 +393,46 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: theme.textMuted,
       marginTop: 2,
     },
-    adherenceBadge: {
-      alignItems: 'center',
-      paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.xs + 2,
-      borderRadius: BorderRadius.lg,
-      minWidth: 64,
+    headerRight: {
+      alignItems: 'flex-end',
+      gap: 6,
+      flexShrink: 0,
     },
-    adherenceValue: {
-      ...Typography.h3,
-      fontSize: 18,
-      lineHeight: 21,
+    adherencePill: {
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
     },
-    adherenceLabel: {
+    adherencePillText: {
       ...Typography.tiny,
-      fontSize: 10,
-      color: theme.textMuted,
+      fontWeight: '700',
+    },
+    togglePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 3,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    toggleText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
     overallBarTrack: {
-      height: 8,
+      height: 7,
       backgroundColor: theme.surfaceSubtle,
       borderRadius: BorderRadius.full,
       overflow: 'hidden',
       marginBottom: Spacing.sm + 2,
+    },
+    overallBarTrackCollapsed: {
+      marginBottom: 0,
     },
     overallBarFill: {
       height: '100%',

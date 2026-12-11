@@ -37,6 +37,7 @@ import {
   NewPlanSheet,
   ActualDetailsDrawer,
   getHighlightedSlotId,
+  ChevronIcon,
 } from '../components/plan';
 import { AnalyticsScreen } from './AnalyticsScreen';
 
@@ -72,6 +73,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   const unmarkSlotEaten = useDietStore((state) => state.unmarkSlotEaten);
   const setPendingChatPrompt = useDietStore((state) => state.setPendingChatPrompt);
   const syncActiveDietPlan = useDietStore((state) => state.syncActiveDietPlan);
+  const preferredPlanIntensity = useDietStore((state) => state.preferredPlanIntensity);
+  const preferredPlanProteinLevel = useDietStore((state) => state.preferredPlanProteinLevel);
 
   const { now, todayDate, todayKey } = useLiveToday();
   const theme = getThemeColors(isDarkMode);
@@ -87,6 +90,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   const [isRecipeBuilderOpen, setIsRecipeBuilderOpen] = useState(false);
   const [isFoodSearchOpen, setIsFoodSearchOpen] = useState(false);
   const [isNewPlanSheetOpen, setIsNewPlanSheetOpen] = useState(false);
+  const [isLoggedMealsExpanded, setIsLoggedMealsExpanded] = useState(false);
 
   const todayCompletions = useMemo(
     () => planCompletions[todayKey] ?? {},
@@ -569,6 +573,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               highlightedSlotId={highlightedSlotId}
               regeneratingSlotId={regeneratingSlotId}
               isDarkMode={isDarkMode}
+              defaultExpanded={false}
               onMarkEaten={markSlotEaten}
               onUnmarkEaten={unmarkSlotEaten}
               onRegenerateSlot={handleRegenerateSlot}
@@ -582,6 +587,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               todayMeals={todayMeals}
               todayCompletions={todayCompletions}
               isDarkMode={isDarkMode}
+              defaultExpanded={false}
               onAskDietitian={(prompt) => handleAskConsultant(prompt)}
             />
           )}
@@ -725,76 +731,104 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
             />
           </View>
 
-          {/* Logged Meals Card */}
+          {/* Logged Meals Card (Collapsible, default collapsed) */}
           <View style={styles.card}>
-            <View style={styles.mealsHeaderRow}>
+            <TouchableOpacity
+              style={styles.mealsHeaderRow}
+              onPress={() => {
+                Haptics.selectionAsync().catch(() => {});
+                setIsLoggedMealsExpanded((prev) => !prev);
+              }}
+              activeOpacity={0.78}
+            >
               <View style={styles.mealsTitleGroup}>
                 <Text style={styles.sectionTitle}>Bugün Tüketilen Öğünler</Text>
                 <Text style={styles.mealsSubtitleText}>
-                  {todayMeals.length} kayıtlı öğün • Düzenlemek için öğüne dokun
+                  {todayMeals.length} kayıtlı öğün • {summary.totalCalories} kcal
+                  {isLoggedMealsExpanded ? ' • Düzenlemek için dokun' : ''}
                 </Text>
               </View>
 
-              <View style={styles.headerButtonsRow}>
-                <TouchableOpacity
-                  style={styles.foodSearchBtn}
-                  onPress={() => setIsFoodSearchOpen(true)}
-                  activeOpacity={0.8}
-                >
-                  <AppIcon name="search" size={12} color={theme.textInverse} />
-                  <Text style={styles.foodSearchBtnText}>Yemek Ara</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.recipeBuilderBtn}
-                  onPress={() => setIsRecipeBuilderOpen(true)}
-                  activeOpacity={0.8}
-                >
-                  <AppIcon
-                    name="plus"
-                    size={12}
-                    color={isDarkMode ? theme.primary : Colors.primaryDark}
-                  />
-                  <Text style={styles.recipeBuilderBtnText}>Tarif</Text>
-                </TouchableOpacity>
+              <View style={styles.mealsTogglePill}>
+                <Text style={styles.mealsToggleText}>
+                  {isLoggedMealsExpanded ? 'Gizle' : 'Göster'}
+                </Text>
+                <ChevronIcon
+                  size={15}
+                  color={isDarkMode ? theme.primary : Colors.primaryDark}
+                  direction={isLoggedMealsExpanded ? 'up' : 'down'}
+                />
               </View>
+            </TouchableOpacity>
+
+            <View
+              style={[
+                styles.headerButtonsRow,
+                isLoggedMealsExpanded && styles.headerButtonsRowExpanded,
+              ]}
+            >
+              <TouchableOpacity
+                style={styles.foodSearchBtn}
+                onPress={() => setIsFoodSearchOpen(true)}
+                activeOpacity={0.8}
+              >
+                <AppIcon name="search" size={12} color={theme.textInverse} />
+                <Text style={styles.foodSearchBtnText}>Yemek Ara</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.recipeBuilderBtn}
+                onPress={() => setIsRecipeBuilderOpen(true)}
+                activeOpacity={0.8}
+              >
+                <AppIcon
+                  name="plus"
+                  size={12}
+                  color={isDarkMode ? theme.primary : Colors.primaryDark}
+                />
+                <Text style={styles.recipeBuilderBtnText}>Tarif</Text>
+              </TouchableOpacity>
             </View>
 
-            <MealSection
-              title="Kahvaltı"
-              mealType="breakfast"
-              meals={todayMeals.filter((m) => m.mealType === 'breakfast')}
-              onDeleteMeal={handleDeleteMeal}
-              onQuickAdd={handleQuickAdd}
-              onEditMeal={setSelectedMealForEdit}
-            />
+            {isLoggedMealsExpanded && (
+              <>
+                <MealSection
+                  title="Kahvaltı"
+                  mealType="breakfast"
+                  meals={todayMeals.filter((m) => m.mealType === 'breakfast')}
+                  onDeleteMeal={handleDeleteMeal}
+                  onQuickAdd={handleQuickAdd}
+                  onEditMeal={setSelectedMealForEdit}
+                />
 
-            <MealSection
-              title="Öğle Yemeği"
-              mealType="lunch"
-              meals={todayMeals.filter((m) => m.mealType === 'lunch')}
-              onDeleteMeal={handleDeleteMeal}
-              onQuickAdd={handleQuickAdd}
-              onEditMeal={setSelectedMealForEdit}
-            />
+                <MealSection
+                  title="Öğle Yemeği"
+                  mealType="lunch"
+                  meals={todayMeals.filter((m) => m.mealType === 'lunch')}
+                  onDeleteMeal={handleDeleteMeal}
+                  onQuickAdd={handleQuickAdd}
+                  onEditMeal={setSelectedMealForEdit}
+                />
 
-            <MealSection
-              title="Akşam Yemeği"
-              mealType="dinner"
-              meals={todayMeals.filter((m) => m.mealType === 'dinner')}
-              onDeleteMeal={handleDeleteMeal}
-              onQuickAdd={handleQuickAdd}
-              onEditMeal={setSelectedMealForEdit}
-            />
+                <MealSection
+                  title="Akşam Yemeği"
+                  mealType="dinner"
+                  meals={todayMeals.filter((m) => m.mealType === 'dinner')}
+                  onDeleteMeal={handleDeleteMeal}
+                  onQuickAdd={handleQuickAdd}
+                  onEditMeal={setSelectedMealForEdit}
+                />
 
-            <MealSection
-              title="Ara Öğün"
-              mealType="snack"
-              meals={todayMeals.filter((m) => m.mealType === 'snack')}
-              onDeleteMeal={handleDeleteMeal}
-              onQuickAdd={handleQuickAdd}
-              onEditMeal={setSelectedMealForEdit}
-            />
+                <MealSection
+                  title="Ara Öğün"
+                  mealType="snack"
+                  meals={todayMeals.filter((m) => m.mealType === 'snack')}
+                  onDeleteMeal={handleDeleteMeal}
+                  onQuickAdd={handleQuickAdd}
+                  onEditMeal={setSelectedMealForEdit}
+                />
+              </>
+            )}
           </View>
         </ScrollView>
       )}
@@ -803,6 +837,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
       <NewPlanSheet
         visible={isNewPlanSheetOpen}
         defaultTargetCalories={userProfile.targetCalories}
+        dietaryGoal={userProfile.dietaryGoal}
+        gender={userProfile.gender}
+        defaultIntensity={preferredPlanIntensity}
+        defaultProteinLevel={preferredPlanProteinLevel}
         isGenerating={dietPlanStatus === 'generating'}
         isDarkMode={isDarkMode}
         onClose={() => setIsNewPlanSheetOpen(false)}
@@ -1201,14 +1239,29 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
-      flexWrap: 'wrap',
-      rowGap: Spacing.sm,
-      marginBottom: Spacing.md,
+      gap: Spacing.sm,
+      marginBottom: Spacing.sm,
     },
     mealsTitleGroup: {
       flex: 1,
-      minWidth: 150,
-      marginRight: Spacing.xs,
+    },
+    mealsTogglePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+      flexShrink: 0,
+    },
+    mealsToggleText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
     sectionTitle: {
       ...Typography.h3,
@@ -1217,13 +1270,15 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     mealsSubtitleText: {
       ...Typography.tiny,
       color: theme.textMuted,
-      marginTop: 1,
+      marginTop: 2,
     },
     headerButtonsRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
-      flexShrink: 0,
+      gap: 8,
+    },
+    headerButtonsRowExpanded: {
+      marginBottom: Spacing.md,
     },
     foodSearchBtn: {
       flexDirection: 'row',

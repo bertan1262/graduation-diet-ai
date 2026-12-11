@@ -187,13 +187,15 @@ def test_unauthenticated_generate_mocked_ai_and_deterministic_fallback(
 
     monkeypatch.setattr(ai_client, "request_chat_completion", fail_ai)
 
-    for target in (1200, 1400, 1500, 1600, 1800, 2000, 2200):
+    for target in (1200, 1400, 1500, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000):
         fb_res = client.post("/api/v1/diet-plan/generate", json={"target_kcal": target})
         assert fb_res.status_code == 200
         fb_plan = fb_res.json()
         assert fb_plan["ai_available"] is False
         assert fb_plan["model"] == "deterministic-exchange-mapper"
         assert fb_plan["preset_kcal"] == target
+        assert fb_plan["intensity"] == "moderate"
+        assert fb_plan["protein_level"] == "standard"
         assert len(fb_plan["slots"]) == 6
         assert len(fb_plan["tips"]) == 3
         total_kcal = sum(s["target_kcal"] for s in fb_plan["slots"])
@@ -652,3 +654,156 @@ def test_rich_health_endpoint_and_actionable_503(test_env, monkeypatch: pytest.M
     err = client.post("/api/v1/chat/message", json={"message": "Merhaba"})
     assert err.status_code == 503
     assert "yüklü" in err.json()["detail"].lower()
+
+
+def test_auto_target_kcal_intensity_goal_floors_and_cap(
+    test_env, monkeypatch: pytest.MonkeyPatch
+):
+    from app.services.diet_plan import compute_auto_target_kcal
+
+    # 1. Direct unit checks: moderate, light, aggressive across all goals
+    assert compute_auto_target_kcal(None, "maintain", "moderate", None) == 2000.0
+    assert compute_auto_target_kcal(0, "maintain", "moderate", "female") == 2000.0
+    assert compute_auto_target_kcal(2000, "lose_weight", "moderate", "female") == 2000.0
+    assert compute_auto_target_kcal(2000, "lose_weight", "light", "female") == 2150.0
+    assert compute_auto_target_kcal(2000, "lose_weight", "aggressive", "female") == 1750.0
+    assert compute_auto_target_kcal(2000, "gain_muscle", "light", "male") == 1900.0
+    assert compute_auto_target_kcal(2000, "gain_muscle", "aggressive", "male") == 2250.0
+    assert compute_auto_target_kcal(2000, "maintain", "light", "female") == 2000.0
+    assert compute_auto_target_kcal(2000, "maintain", "aggressive", "female") == 1850.0
+
+    # Profile goal aliases map cleanly too
+    assert compute_auto_target_kcal(2000, "weight_loss", "aggressive", "female") == 1750.0
+    assert compute_auto_target_kcal(2000, "muscle_gain", "aggressive", "male") == 2250.0
+    assert compute_auto_target_kcal(2000, "maintenance", "aggressive", "female") == 1850.0
+
+    # Clinical floors (1500 male, 1200 female) and 3000 kcal cap
+    assert compute_auto_target_kcal(1600, "lose_weight", "aggressive", "male") == 1500.0
+    assert compute_auto_target_kcal(1300, "lose_weight", "aggressive", "female") == 1200.0
+    assert compute_auto_target_kcal(2900, "gain_muscle", "aggressive", "male") == 3000.0
+    assert compute_auto_target_kcal(3400, "maintain", "moderate", "male") == 3000.0
+
+    # 2. End-to-end API checks: 2900 + aggressive gain_muscle caps at 3000
+    client, _ = test_env
+
+    async def fail_ai(payload: Dict[str, Any]) -> ChatCompletion:
+        raise AIServiceError("offline")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fail_ai)
+
+    cap_res = client.post(
+        "/api/v1/diet-plan/generate",
+        json={
+            "target_kcal": 2900,
+            "goal": "gain_muscle",
+            "intensity": "aggressive",
+            "protein_level": "high",
+            "gender": "male",
+        },
+    )
+    assert cap_res.status_code == 200
+    cap_plan = cap_res.json()
+    assert cap_plan["target_kcal"] == 3000.0
+    assert cap_plan["preset_kcal"] == 3000
+    assert cap_plan["intensity"] == "aggressive"
+    assert cap_plan["protein_level"] == "high"
+    assert "Yoğun" in cap_plan["title"]
+    assert "Yüksek Protein" in cap_plan["title"]
+
+    # Male floor via API: 1550 + aggressive lose_weight -> 1500 kcal
+    floor_res = client.post(
+        "/api/v1/diet-plan/generate",
+        json={
+            "target_kcal": 1550,
+            "goal": "lose_weight",
+            "intensity": "aggressive",
+            "gender": "male",
+        },
+    )
+    assert floor_res.status_code == 200
+    assert floor_res.json()["target_kcal"] == 1500.0
+    assert floor_res.json()["preset_kcal"] == 1500
+
+
+def test_protein_level_monotonicity_calibration_prompt_and_persistence(
+    test_env, monkeypatch: pytest.MonkeyPatch
+):
+    from app.services.diet_plan import (
+        _calibrate_exchange_counts,
+        apply_protein_level_to_exchanges,
+    )
+    from app.services.exchanges import CALORIE_PRESETS, calculate_exchanges_detailed
+
+    # 1. All 11 presets (1200-3000) x 3 protein levels stay within ±5% and strictly increase protein
+    assert len(CALORIE_PRESETS) == 11
+    for preset in CALORIE_PRESETS:
+        pk = int(preset["kcal"])
+        base = _calibrate_exchange_counts(preset["exchange_counts"], pk)
+        totals_by_level = {}
+        for level in ("standard", "high", "extra_high"):
+            adjusted = apply_protein_level_to_exchanges(base, level, pk)
+            detail = calculate_exchanges_detailed(adjusted)
+            assert abs(detail["kcal"] - pk) / pk <= 0.05, (
+                f"Preset {pk} {level} drifted: {detail['kcal']}"
+            )
+            totals_by_level[level] = detail["protein"]
+        assert (
+            totals_by_level["standard"]
+            < totals_by_level["high"]
+            < totals_by_level["extra_high"]
+        ), f"Protein not monotonic at {pk}: {totals_by_level}"
+
+    # 2. API check at 2000 and 2800 kcal: strict protein monotonicity + ±5% kcal + prompt/DB
+    client, _ = test_env
+    captured_payloads: List[Dict[str, Any]] = []
+
+    async def fail_and_capture(payload: Dict[str, Any]) -> ChatCompletion:
+        captured_payloads.append(payload)
+        raise AIServiceError("offline")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fail_and_capture)
+
+    for target in (2000, 2800):
+        protein_totals = {}
+        for level in ("standard", "high", "extra_high"):
+            res = client.post(
+                "/api/v1/diet-plan/generate",
+                json={"target_kcal": target, "protein_level": level},
+            )
+            assert res.status_code == 200
+            plan = res.json()
+            assert plan["preset_kcal"] == target
+            assert plan["protein_level"] == level
+            total_kcal = sum(s["target_kcal"] for s in plan["slots"])
+            total_protein = sum(s["protein_g"] for s in plan["slots"])
+            assert abs(total_kcal - target) / target <= 0.05
+            protein_totals[level] = total_protein
+        assert (
+            protein_totals["standard"]
+            < protein_totals["high"]
+            < protein_totals["extra_high"]
+        ), f"API protein not monotonic at {target}: {protein_totals}"
+
+    # Verify AI prompt includes Turkish intensity & protein guidance
+    last_prompt = captured_payloads[-1]["prompt"]
+    assert "Ekstra Yüksek Protein" in last_prompt
+    assert "Program Temposu" in last_prompt
+
+    # Verify authenticated persistence preserves intensity & protein_level
+    headers = _register_and_onboard(client, "pro_user", "pro@example.com")
+    gen = client.post(
+        "/api/v1/diet-plan/generate",
+        json={"intensity": "aggressive", "protein_level": "extra_high"},
+        headers=headers,
+    )
+    assert gen.status_code == 200
+    gen_plan = gen.json()
+    assert gen_plan["intensity"] == "aggressive"
+    assert gen_plan["protein_level"] == "extra_high"
+
+    active = client.get("/api/v1/diet-plan/active", headers=headers)
+    assert active.status_code == 200
+    active_plan = active.json()
+    assert active_plan["id"] == gen_plan["id"]
+    assert active_plan["intensity"] == "aggressive"
+    assert active_plan["protein_level"] == "extra_high"

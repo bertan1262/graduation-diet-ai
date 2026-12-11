@@ -23,6 +23,8 @@ import {
   DietPlanExchange,
   DietPlanSlot,
   DietPlanSlotId,
+  PlanIntensity,
+  PlanProteinLevel,
   PlanSwapAction,
   SystemHealthStatus,
 } from '../types';
@@ -31,6 +33,8 @@ import { secureStorage } from './secureStorage';
 import {
   DIET_PLAN_SLOTS_META,
   generateDietPlanOffline,
+  normalizePlanGoal,
+  PlanGoalInput,
   regenerateSlotOffline,
 } from '../utils/dietPlanEngine';
 
@@ -555,9 +559,25 @@ function mapBackendSlotToClient(raw: any, fallbackIndex = 0): DietPlanSlot {
   };
 }
 
+function normalizePlanIntensity(value: unknown): PlanIntensity | undefined {
+  if (value === 'light' || value === 'moderate' || value === 'aggressive') {
+    return value;
+  }
+  return undefined;
+}
+
+function normalizePlanProteinLevel(value: unknown): PlanProteinLevel | undefined {
+  if (value === 'standard' || value === 'high' || value === 'extra_high') {
+    return value;
+  }
+  return undefined;
+}
+
 function mapBackendDietPlanToClient(raw: any): DietPlan {
   const rawSlots = Array.isArray(raw?.slots) ? raw.slots : [];
   const mappedSlots = rawSlots.map((slot: any, idx: number) => mapBackendSlotToClient(slot, idx));
+  const intensity = normalizePlanIntensity(raw?.intensity);
+  const proteinLevel = normalizePlanProteinLevel(raw?.protein_level ?? raw?.proteinLevel);
 
   return {
     id: String(raw?.id ?? `plan-${Date.now()}`),
@@ -570,6 +590,8 @@ function mapBackendDietPlanToClient(raw: any): DietPlan {
       ? raw.tips.map((t: unknown) => String(t ?? '').trim()).filter(Boolean)
       : [],
     styleNote: raw?.style_note ?? raw?.styleNote ?? null,
+    ...(intensity ? { intensity } : {}),
+    ...(proteinLevel ? { proteinLevel } : {}),
     slots: mappedSlots,
     aiAvailable: Boolean(raw?.ai_available ?? raw?.aiAvailable ?? false),
     model: String(raw?.model ?? 'unknown'),
@@ -586,6 +608,8 @@ function mapClientDietPlanToBackend(plan: DietPlan) {
     summary: plan.summary,
     tips: plan.tips,
     style_note: plan.styleNote ?? null,
+    ...(plan.intensity ? { intensity: plan.intensity } : {}),
+    ...(plan.proteinLevel ? { protein_level: plan.proteinLevel } : {}),
     slots: plan.slots.map((slot) => ({
       slot_id: slot.slotId,
       label: slot.label,
@@ -1652,6 +1676,9 @@ export const apiService = {
   async generateDietPlan(opts?: {
     targetKcal?: number;
     styleNote?: string;
+    intensity?: PlanIntensity;
+    proteinLevel?: PlanProteinLevel;
+    goal?: PlanGoalInput;
     gender?: 'male' | 'female';
     age?: number;
     clinicalRisks?: Record<string, boolean>;
@@ -1669,6 +1696,15 @@ export const apiService = {
       }
       if (opts?.styleNote && opts.styleNote.trim()) {
         payload.style_note = opts.styleNote.trim().slice(0, 200);
+      }
+      if (opts?.intensity) {
+        payload.intensity = opts.intensity;
+      }
+      if (opts?.proteinLevel) {
+        payload.protein_level = opts.proteinLevel;
+      }
+      if (opts?.goal) {
+        payload.goal = normalizePlanGoal(opts.goal);
       }
       if (opts?.gender) {
         payload.gender = opts.gender;
@@ -1696,7 +1732,11 @@ export const apiService = {
       const data = await res.json();
       const mapped = mapBackendDietPlanToClient(data);
       if (mapped.slots.length > 0) {
-        return mapped;
+        return {
+          ...mapped,
+          intensity: mapped.intensity ?? opts?.intensity ?? 'moderate',
+          proteinLevel: mapped.proteinLevel ?? opts?.proteinLevel ?? 'standard',
+        };
       }
       return generateDietPlanOffline(opts);
     } catch (err) {

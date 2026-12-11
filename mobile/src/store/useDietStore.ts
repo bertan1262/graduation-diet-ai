@@ -15,11 +15,13 @@ import {
   MealType,
   DietPlan,
   DietPlanSlotId,
+  PlanIntensity,
+  PlanProteinLevel,
   PlanSwapAction,
   SystemHealthStatus,
 } from '../types';
 import { apiService, normalizeApiBaseUrl } from '../services/api';
-import { SLOT_TO_MEAL_TYPE } from '../utils/dietPlanEngine';
+import { computeAutoTargetKcal, SLOT_TO_MEAL_TYPE } from '../utils/dietPlanEngine';
 import {
   DEFAULT_USER_PROFILE,
   INITIAL_TODAY_MEALS,
@@ -74,6 +76,8 @@ interface DietStoreState {
   regeneratingSlotId: DietPlanSlotId | null;
   planCompletions: Record<string, Partial<Record<DietPlanSlotId, string>>>;
   pendingChatPrompt: string | null;
+  preferredPlanIntensity: PlanIntensity;
+  preferredPlanProteinLevel: PlanProteinLevel;
 
   // Server & Auth Runtime Diagnostics
   customApiBaseUrl: string | null;
@@ -105,7 +109,12 @@ interface DietStoreState {
   updateDayMeal: (dayIndex: number, mealType: MealType, meal: MealRecipe) => void;
 
   // Daily Clinical Diet Plan actions
-  generateDietPlan: (opts?: { targetKcal?: number; styleNote?: string }) => Promise<void>;
+  generateDietPlan: (opts?: {
+    targetKcal?: number;
+    intensity?: PlanIntensity;
+    proteinLevel?: PlanProteinLevel;
+    styleNote?: string;
+  }) => Promise<void>;
   regeneratePlanSlot: (slotId: DietPlanSlotId, styleNote?: string) => Promise<void>;
   markSlotEaten: (slotId: DietPlanSlotId) => void;
   unmarkSlotEaten: (slotId: DietPlanSlotId) => void;
@@ -145,6 +154,8 @@ const INITIAL_CHAT_MESSAGES: ChatMessage[] = [
   },
 ];
 
+let latestDietPlanRequestSeq = 0;
+
 export const useDietStore = create<DietStoreState>()(
   persist(
     (set, get) => ({
@@ -169,6 +180,8 @@ export const useDietStore = create<DietStoreState>()(
       regeneratingSlotId: null,
       planCompletions: {},
       pendingChatPrompt: null,
+      preferredPlanIntensity: 'moderate',
+      preferredPlanProteinLevel: 'standard',
       customApiBaseUrl: null,
       systemHealth: null,
       isCheckingHealth: false,
@@ -596,10 +609,39 @@ export const useDietStore = create<DietStoreState>()(
       },
 
       generateDietPlan: async (opts) => {
-        set({ dietPlanStatus: 'generating' });
+        const requestSeq = ++latestDietPlanRequestSeq;
+        const { userProfile, preferredPlanIntensity, preferredPlanProteinLevel } = get();
+        const intensity: PlanIntensity = opts?.intensity ?? preferredPlanIntensity ?? 'moderate';
+        const proteinLevel: PlanProteinLevel =
+          opts?.proteinLevel ?? preferredPlanProteinLevel ?? 'standard';
+
+        set({
+          dietPlanStatus: 'generating',
+          preferredPlanIntensity: intensity,
+          preferredPlanProteinLevel: proteinLevel,
+        });
+
         try {
-          const { userProfile } = get();
-          const targetKcal = opts?.targetKcal ?? userProfile.targetCalories ?? 2000;
+          const baseTargetKcal =
+            typeof opts?.targetKcal === 'number' &&
+            Number.isFinite(opts.targetKcal) &&
+            opts.targetKcal > 0
+              ? opts.targetKcal
+              : userProfile.targetCalories && userProfile.targetCalories > 0
+              ? userProfile.targetCalories
+              : 2000;
+          const effectiveTargetKcal = computeAutoTargetKcal(
+            baseTargetKcal,
+            userProfile.dietaryGoal,
+            intensity,
+            userProfile.gender
+          );
+          // Backend and offline engine apply the intensity delta to `targetKcal` when
+          // intensity !== 'moderate', so pass `baseTargetKcal` for light/aggressive to avoid
+          // double-applying the delta while still clamping moderate to clinical bounds.
+          const requestTargetKcal =
+            intensity === 'moderate' ? effectiveTargetKcal : baseTargetKcal;
+
           const clinicalRisks: Record<string, boolean> = {
             diabetes: Boolean(userProfile.hasDiabetes),
             cholesterol: Boolean(userProfile.hasCholesterol),
@@ -609,12 +651,18 @@ export const useDietStore = create<DietStoreState>()(
             magnesium: Boolean(userProfile.hasMagnesiumDeficiency),
           };
           const plan = await apiService.generateDietPlan({
-            targetKcal,
+            targetKcal: requestTargetKcal,
+            intensity,
+            proteinLevel,
+            goal: userProfile.dietaryGoal,
             styleNote: opts?.styleNote,
             gender: userProfile.gender,
             age: userProfile.age,
             clinicalRisks,
           });
+          if (requestSeq !== latestDietPlanRequestSeq) {
+            return;
+          }
           const todayKey = getLocalIsoDate();
           const backendIdsToDelete: number[] = [];
           set((state) => {
@@ -650,7 +698,9 @@ export const useDietStore = create<DietStoreState>()(
           }
         } catch (err) {
           console.warn('[useDietStore] generateDietPlan failed:', err);
-          set({ dietPlanStatus: 'error' });
+          if (requestSeq === latestDietPlanRequestSeq) {
+            set({ dietPlanStatus: 'error' });
+          }
         }
       },
 
@@ -1056,6 +1106,18 @@ export const useDietStore = create<DietStoreState>()(
               ? current.planCompletions
               : {},
           pendingChatPrompt: null,
+          preferredPlanIntensity:
+            current.preferredPlanIntensity === 'light' ||
+            current.preferredPlanIntensity === 'moderate' ||
+            current.preferredPlanIntensity === 'aggressive'
+              ? current.preferredPlanIntensity
+              : 'moderate',
+          preferredPlanProteinLevel:
+            current.preferredPlanProteinLevel === 'standard' ||
+            current.preferredPlanProteinLevel === 'high' ||
+            current.preferredPlanProteinLevel === 'extra_high'
+              ? current.preferredPlanProteinLevel
+              : 'standard',
           customApiBaseUrl:
             typeof current.customApiBaseUrl === 'string' && current.customApiBaseUrl.trim()
               ? current.customApiBaseUrl.trim()
@@ -1087,6 +1149,8 @@ export const useDietStore = create<DietStoreState>()(
         customWeekPlan: state.customWeekPlan,
         activeDietPlan: state.activeDietPlan,
         planCompletions: state.planCompletions,
+        preferredPlanIntensity: state.preferredPlanIntensity,
+        preferredPlanProteinLevel: state.preferredPlanProteinLevel,
         customApiBaseUrl: state.customApiBaseUrl,
       }),
     }

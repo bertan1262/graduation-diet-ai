@@ -26,6 +26,9 @@ from app.schemas.diet_plan import (
     DietPlanExchange,
     DietPlanSlot,
     DietPlanSlotId,
+    PlanGoal,
+    PlanIntensity,
+    PlanProteinLevel,
 )
 from app.services import ai_client
 from app.services.exchanges import (
@@ -66,13 +69,64 @@ DIET_PLAN_SLOTS: List[Dict[str, str]] = [
 SLOT_META_BY_ID: Dict[str, Dict[str, str]] = {s["slot_id"]: s for s in DIET_PLAN_SLOTS}
 FOOD_BY_ID: Dict[str, Dict[str, Any]] = {f["id"]: f for f in DEFAULT_FOODS}
 
-# Balanced 0.5-portion steps used to close the small (~100 kcal) gap between
-# nominal preset kcal and raw exchange sum while keeping clean 0.5 increments.
+# Balanced 0.5-portion steps used to close small gaps between nominal preset kcal
+# and raw/adjusted exchange sums while keeping clean 0.5 increments.
 _CALIBRATION_STEPS: Tuple[Tuple[str, float], ...] = (
     ("bread", 0.5),
     ("meat", 0.5),
     ("fat", 0.5),
 )
+_CALIBRATION_PROTEIN_UP_STEPS: Tuple[Tuple[str, float], ...] = (
+    ("meat", 0.5),
+    ("bread", 0.5),
+    ("fat", 0.5),
+)
+# Downward steps reduce carbs/fats only (respecting clinical floors) so protein boosts remain intact.
+_CALIBRATION_DOWN_STEPS: Tuple[Tuple[str, float, float], ...] = (
+    ("bread", 0.5, 2.0),
+    ("fat", 0.5, 1.5),
+    ("fruit", 0.5, 2.0),
+    ("oil_seed", 0.5, 0.0),
+)
+
+_GOAL_ALIASES: Dict[str, PlanGoal] = {
+    "lose_weight": "lose_weight",
+    "weight_loss": "lose_weight",
+    "gain_muscle": "gain_muscle",
+    "muscle_gain": "gain_muscle",
+    "maintain": "maintain",
+    "maintenance": "maintain",
+}
+
+GOAL_LABELS: Dict[str, str] = {
+    "lose_weight": "Kilo Verme",
+    "gain_muscle": "Kas Kazanımı",
+    "maintain": "Kilo Koruma",
+}
+
+INTENSITY_LABELS: Dict[str, str] = {
+    "light": "Hafif",
+    "moderate": "Dengeli",
+    "aggressive": "Yoğun",
+}
+
+INTENSITY_GUIDANCE: Dict[str, str] = {
+    "light": "Hafif tempo: Sürdürülebilir, günlük rutine uyumlu ve yumuşak geçişli öğün seçimleri öner.",
+    "moderate": "Dengeli tempo: Makro ve kalori dengesini koruyan, uzun vadede sürdürülebilir ev yemekleri öner.",
+    "aggressive": "Yoğun tempo: Hedefe odaklanan, yüksek tokluk sağlayan lifli sebze + kaliteli protein eşleşmelerini öne çıkar ve gizli kalorilerden kaçın.",
+}
+
+PROTEIN_LEVEL_LABELS: Dict[str, str] = {
+    "standard": "Standart Protein",
+    "high": "Yüksek Protein",
+    "extra_high": "Ekstra Yüksek Protein",
+}
+
+PROTEIN_LEVEL_GUIDANCE: Dict[str, str] = {
+    "standard": "Standart protein dağılımı: Dengeli et, yumurta/peynir ve süt grubu seçenekleri sun.",
+    "high": "Yüksek protein önceliği: Izgara tavuk göğsü, hindi, balık, yumurta, lor peyniri, süzme yoğurt ve kefir gibi yağsız kaliteli protein kaynaklarını öne çıkar.",
+    "extra_high": "Ekstra yüksek protein önceliği: Tüm ana öğünlerde ve destek ara öğünlerde yağsız kırmızı/beyaz et, balık, yumurta beyazı, lor/süzme peynir gibi yoğun proteinli ve düşük doymuş yağlı ev yemeklerine öncelik ver.",
+}
 
 # Alternate Turkish household-measure templates for deterministic single-slot
 # regeneration so offline swaps still produce fresh equal-value suggestions.
@@ -134,31 +188,150 @@ def extract_profile_risks(profile: Optional[UserProfile]) -> Dict[str, bool]:
     )
 
 
+def normalize_plan_goal(goal: Optional[str]) -> PlanGoal:
+    if not goal:
+        return "maintain"
+    return _GOAL_ALIASES.get(str(goal).strip().lower(), "maintain")
+
+
+def compute_auto_target_kcal(
+    base_kcal: Optional[float],
+    goal: Optional[str] = "maintain",
+    intensity: PlanIntensity = "moderate",
+    gender: Optional[str] = None,
+) -> float:
+    """
+    Computes the auto-adjusted daily calorie target from `base_kcal`, `goal`, `intensity`,
+    and `gender` while enforcing clinical floors (1500 male / 1200 female) and 3000 kcal cap.
+    """
+    safe_base = float(base_kcal) if (base_kcal is not None and base_kcal > 0) else 2000.0
+    norm_goal = normalize_plan_goal(goal)
+
+    if intensity == "moderate":
+        delta = 0.0
+    elif intensity == "light":
+        if norm_goal == "lose_weight":
+            delta = 150.0
+        elif norm_goal == "gain_muscle":
+            delta = -100.0
+        else:
+            delta = 0.0
+    elif intensity == "aggressive":
+        if norm_goal == "lose_weight":
+            delta = -250.0
+        elif norm_goal == "gain_muscle":
+            delta = 250.0
+        else:
+            delta = -150.0
+    else:
+        delta = 0.0
+
+    min_kcal = 1500.0 if gender == "male" else 1200.0
+    max_kcal = 3000.0
+    return float(round(max(min_kcal, min(max_kcal, safe_base + delta))))
+
+
 def _calibrate_exchange_counts(
     exchange_counts: Dict[str, float],
     preset_kcal: int,
+    *,
+    prefer_protein_up: bool = False,
 ) -> Dict[str, float]:
     """
-    Tops up preset exchange counts in clean 0.5-portion increments when raw exchange
-    calories sit significantly below the nominal preset kcal, keeping total plan kcal
-    within ±2% of `preset_kcal`.
+    Calibrates exchange counts in clean 0.5-portion increments (upward or slightly downward)
+    so total plan kcal stays within ±3% of `preset_kcal` while protecting carb/fat floors
+    and never reducing boosted protein groups during downward calibration.
     """
-    counts = {k: float(v) for k, v in exchange_counts.items() if float(v) > 0}
+    counts = {k: round(float(v), 2) for k, v in exchange_counts.items() if float(v) > 0}
+    up_steps = _CALIBRATION_PROTEIN_UP_STEPS if prefer_protein_up else _CALIBRATION_STEPS
     current_kcal = calculate_exchanges_detailed(counts)["kcal"]
-    idx = 0
+    up_idx = 0
+    down_idx = 0
+
     # Bound iterations defensively so we can never loop forever.
-    for _ in range(12):
+    for _ in range(16):
         gap = preset_kcal - current_kcal
-        if gap < 30.0:
+        if abs(gap) < 30.0:
             break
-        food_id, step = _CALIBRATION_STEPS[idx % len(_CALIBRATION_STEPS)]
-        step_kcal = EXCHANGE_VALUES[food_id]["kcal"] * step
-        if abs((current_kcal + step_kcal) - preset_kcal) > abs(gap):
-            break
-        counts[food_id] = round(counts.get(food_id, 0.0) + step, 2)
-        current_kcal = calculate_exchanges_detailed(counts)["kcal"]
-        idx += 1
+
+        if gap > 0:
+            applied = False
+            for offset in range(len(up_steps)):
+                food_id, step = up_steps[(up_idx + offset) % len(up_steps)]
+                step_kcal = EXCHANGE_VALUES[food_id]["kcal"] * step
+                if abs((current_kcal + step_kcal) - preset_kcal) < abs(gap):
+                    counts[food_id] = round(counts.get(food_id, 0.0) + step, 2)
+                    current_kcal = calculate_exchanges_detailed(counts)["kcal"]
+                    up_idx = (up_idx + offset + 1) % len(up_steps)
+                    applied = True
+                    break
+            if not applied:
+                break
+        else:
+            applied = False
+            for offset in range(len(_CALIBRATION_DOWN_STEPS)):
+                food_id, step, floor = _CALIBRATION_DOWN_STEPS[
+                    (down_idx + offset) % len(_CALIBRATION_DOWN_STEPS)
+                ]
+                cur = counts.get(food_id, 0.0)
+                if cur - step < floor - 1e-6:
+                    continue
+                step_kcal = EXCHANGE_VALUES[food_id]["kcal"] * step
+                if abs((current_kcal - step_kcal) - preset_kcal) < abs(gap):
+                    new_val = round(cur - step, 2)
+                    if new_val <= 0.0:
+                        counts.pop(food_id, None)
+                    else:
+                        counts[food_id] = new_val
+                    current_kcal = calculate_exchanges_detailed(counts)["kcal"]
+                    down_idx = (down_idx + offset + 1) % len(_CALIBRATION_DOWN_STEPS)
+                    applied = True
+                    break
+            if not applied:
+                break
     return counts
+
+
+def apply_protein_level_to_exchanges(
+    counts: Dict[str, float],
+    protein_level: PlanProteinLevel,
+    preset_kcal: int,
+) -> Dict[str, float]:
+    """
+    Adjusts clinical exchange counts for the requested protein tier (`standard`, `high`,
+    `extra_high`) and re-calibrates in 0.5-portion steps within ±3% of `preset_kcal` while
+    guaranteeing strict protein monotonicity: standard < high < extra_high.
+    """
+    adjusted = {k: round(float(v), 2) for k, v in counts.items() if float(v) > 0}
+    if protein_level == "standard":
+        return adjusted
+
+    if protein_level == "high":
+        meat_boost = 2.0 if preset_kcal >= 2200 else 1.5
+        adjusted["meat"] = round(adjusted.get("meat", 0.0) + meat_boost, 2)
+        if preset_kcal >= 2000:
+            adjusted["milk_yy"] = round(adjusted.get("milk_yy", 0.0) + 0.5, 2)
+
+        bread_cut = 2.0 if preset_kcal >= 2200 else 1.5
+        if "bread" in adjusted:
+            adjusted["bread"] = round(max(2.0, adjusted["bread"] - bread_cut), 2)
+        if "fat" in adjusted:
+            adjusted["fat"] = round(max(1.5, adjusted["fat"] - 0.5), 2)
+        return _calibrate_exchange_counts(adjusted, preset_kcal, prefer_protein_up=True)
+
+    if protein_level == "extra_high":
+        meat_boost = 3.5 if preset_kcal >= 2200 else 3.0
+        adjusted["meat"] = round(adjusted.get("meat", 0.0) + meat_boost, 2)
+        adjusted["egg_cheese"] = round(adjusted.get("egg_cheese", 0.0) + 1.0, 2)
+
+        bread_cut = 3.5 if preset_kcal >= 2200 else 3.0
+        if "bread" in adjusted:
+            adjusted["bread"] = round(max(2.0, adjusted["bread"] - bread_cut), 2)
+        if "fat" in adjusted:
+            adjusted["fat"] = round(max(1.5, adjusted["fat"] - 1.5), 2)
+        return _calibrate_exchange_counts(adjusted, preset_kcal, prefer_protein_up=True)
+
+    return adjusted
 
 
 def _compute_slot_macros(
@@ -217,13 +390,36 @@ def _build_base_slots(meal_matrix: Dict[str, Dict[str, float]]) -> List[DietPlan
     return slots
 
 
-def _build_deterministic_tips(clinical_risks: Dict[str, bool]) -> List[str]:
+def _build_deterministic_tips(
+    clinical_risks: Dict[str, bool],
+    intensity: PlanIntensity = "moderate",
+    protein_level: PlanProteinLevel = "standard",
+) -> List[str]:
     tips: List[str] = []
     for key, desc in CLINICAL_RISK_DESCRIPTORS.items():
         if clinical_risks.get(key):
             tips.append(desc["quick_note"])
         if len(tips) == 3:
             break
+
+    if len(tips) < 3 and protein_level == "extra_high":
+        tips.append(
+            "Ekstra yüksek protein alımını desteklemek için gün boyu en az 2.5-3 litre su tüketin ve yağsız protein kaynaklarına öncelik verin."
+        )
+    elif len(tips) < 3 and protein_level == "high":
+        tips.append(
+            "Yüksek protein hedefi için ızgara tavuk, balık, yumurta ve lor/süzme yoğurt gibi yağsız kaynakları tercih edin."
+        )
+
+    if len(tips) < 3 and intensity == "aggressive":
+        tips.append(
+            "Yoğun program temposunda öğün saatlerine düzenli uyarak ve bol lifli sebze tüketerek tokluğunuzu koruyun."
+        )
+    elif len(tips) < 3 and intensity == "light":
+        tips.append(
+            "Hafif tempoda sürdürülebilir alışkanlık kazanmak için öğünleri atlamadan dengeli porsiyonlarla ilerleyin."
+        )
+
     for default_tip in _DEFAULT_TIPS:
         if len(tips) >= 3:
             break
@@ -231,10 +427,29 @@ def _build_deterministic_tips(clinical_risks: Dict[str, bool]) -> List[str]:
     return tips[:3]
 
 
+def _build_deterministic_title(
+    preset_kcal: int,
+    intensity: PlanIntensity = "moderate",
+    protein_level: PlanProteinLevel = "standard",
+) -> str:
+    if intensity == "moderate" and protein_level == "standard":
+        return f"{preset_kcal} kcal Dengeli Günlük Beslenme Planı"
+
+    protein_prefix = (
+        "Ekstra Yüksek Proteinli "
+        if protein_level == "extra_high"
+        else ("Yüksek Proteinli " if protein_level == "high" else "")
+    )
+    intensity_label = INTENSITY_LABELS.get(intensity, "Dengeli")
+    return f"{preset_kcal} kcal {protein_prefix}{intensity_label} Günlük Beslenme Planı"
+
+
 def _build_deterministic_summary(
     preset_kcal: int,
     clinical_risks: Dict[str, bool],
     style_note: Optional[str],
+    intensity: PlanIntensity = "moderate",
+    protein_level: PlanProteinLevel = "standard",
 ) -> str:
     active_labels = [
         desc["label"]
@@ -245,6 +460,11 @@ def _build_deterministic_summary(
         f"Günlük {preset_kcal} kcal hedefine göre Türkiye Besin Değişim Listesi ile "
         "dengelenmiş 6 öğünlük klinik beslenme planınız."
     )
+    if intensity != "moderate" or protein_level != "standard":
+        base += (
+            f" Tempo: {INTENSITY_LABELS.get(intensity, intensity)} | "
+            f"Protein: {PROTEIN_LEVEL_LABELS.get(protein_level, protein_level)}."
+        )
     if active_labels:
         base += f" Klinik dikkat alanları: {', '.join(active_labels)}."
     if style_note and style_note.strip():
@@ -307,9 +527,21 @@ def build_daily_plan_ai_payload(
     age: Optional[int] = None,
     clinical_risks: Optional[Dict[str, Any]] = None,
     style_note: Optional[str] = None,
+    intensity: PlanIntensity = "moderate",
+    protein_level: PlanProteinLevel = "standard",
+    goal: Optional[PlanGoal] = None,
 ) -> Dict[str, Any]:
     """Single LLM request payload generating Turkish instructions for all 6 slots + title, summary, 3 tips."""
     guidance = render_clinical_guidance(clinical_risks)
+    norm_goal = normalize_plan_goal(goal)
+    profile_guidance_block = (
+        f"\nPLAN PROFİLİ:\n"
+        f"- Hedef: {GOAL_LABELS.get(norm_goal, 'Kilo Koruma')}\n"
+        f"- Program Temposu ({INTENSITY_LABELS.get(intensity, intensity)}): "
+        f"{INTENSITY_GUIDANCE.get(intensity, INTENSITY_GUIDANCE['moderate'])}\n"
+        f"- Protein Seviyesi ({PROTEIN_LEVEL_LABELS.get(protein_level, protein_level)}): "
+        f"{PROTEIN_LEVEL_GUIDANCE.get(protein_level, PROTEIN_LEVEL_GUIDANCE['standard'])}"
+    )
     style_block = (
         f"\nKULLANICI TERCİH / ALERJİ NOTU (MUTLAKA UY):\n{style_note.strip()[:200]}"
         if style_note and style_note.strip()
@@ -335,7 +567,7 @@ def build_daily_plan_ai_payload(
         "doğal Türkçe günlük diyet planına dönüştürmek ve kısa başlık, özet ile 3 pratik ipucu üretmektir.\n"
         "KESİN KURALLAR:\n"
         "1. DEĞİŞİM PORSİYONLARINI ASLA DEĞİŞTİRME, KALORİ UYDURMA, YENİ GRUP EKLEME VEYA ÇIKARMA.\n"
-        "2. Klinik risklere ve kullanıcı tercih/alerji notlarına eksiksiz uy.\n"
+        "2. Klinik risklere, program temposuna, protein seviyesine ve kullanıcı tercih/alerji notlarına eksiksiz uy.\n"
         "3. 'BOŞ' yazan öğünler için boş liste [] döndür.\n"
         "4. SADECE geçerli tek bir JSON nesnesi döndür; markdown veya açıklama ekleme.\n\n"
         f"{EXCHANGE_REFERENCE_TABLE}\n\n{_COMPACT_PLAN_ONE_SHOT}"
@@ -343,7 +575,8 @@ def build_daily_plan_ai_payload(
 
     user_prompt = (
         f"DANIŞAN: Cinsiyet={GENDER_LABELS.get(gender or '', gender or '-')}, "
-        f"Yaş={age or '-'}, Hedef={int(round(target_kcal))} kcal (Şablon: {preset_kcal} kcal)\n"
+        f"Yaş={age or '-'}, Hedef={int(round(target_kcal))} kcal (Şablon: {preset_kcal} kcal)"
+        f"{profile_guidance_block}\n"
         f"KLİNİK KURALLAR:\n{guidance}{style_block}\n\n"
         f"6 ÖĞÜN DEĞİŞİM DAĞILIMI (BİREBİR KORU):\n" + "\n".join(slot_lines) + "\n\n"
         "İSTENEN JSON ŞEMASI:\n"
@@ -548,17 +781,39 @@ async def generate_daily_diet_plan(
     gender: Optional[str] = None,
     age: Optional[int] = None,
     clinical_risks: Optional[Dict[str, bool]] = None,
+    intensity: PlanIntensity = "moderate",
+    protein_level: PlanProteinLevel = "standard",
+    goal: Optional[PlanGoal] = None,
     user: Optional[User] = None,
     db: Optional[Session] = None,
 ) -> DietPlan:
     profile = user.profile if user is not None else None
-    resolved_target = float(
-        target_kcal
-        or (profile.target_calories if profile and profile.target_calories else None)
-        or 2000.0
-    )
     resolved_gender = gender or (profile.gender if profile else None)
     resolved_age = age or (profile.age if profile else None)
+    resolved_goal = normalize_plan_goal(goal or (profile.goal if profile else None))
+
+    if target_kcal is not None:
+        if intensity == "moderate":
+            # Backward-compatible explicit target_kcal clamp (preserve <1200 if explicitly passed)
+            resolved_target = (
+                float(target_kcal)
+                if target_kcal < 1200.0
+                else float(max(1200.0, min(3000.0, float(target_kcal))))
+            )
+        else:
+            resolved_target = compute_auto_target_kcal(
+                target_kcal, resolved_goal, intensity, resolved_gender
+            )
+    else:
+        base_kcal = (
+            profile.target_calories
+            if profile and profile.target_calories
+            else 2000.0
+        )
+        resolved_target = compute_auto_target_kcal(
+            base_kcal, resolved_goal, intensity, resolved_gender
+        )
+
     resolved_risks = (
         normalize_clinical_risks(clinical_risks)
         if clinical_risks is not None
@@ -568,15 +823,28 @@ async def generate_daily_diet_plan(
 
     preset = get_closest_preset(resolved_target)
     preset_kcal = int(preset["kcal"])
-    calibrated_counts = _calibrate_exchange_counts(preset["exchange_counts"], preset_kcal)
+    base_counts = _calibrate_exchange_counts(preset["exchange_counts"], preset_kcal)
+    calibrated_counts = apply_protein_level_to_exchanges(
+        base_counts, protein_level, preset_kcal
+    )
     meal_matrix = auto_distribute_exchanges(calibrated_counts)
     base_slots = _build_base_slots(meal_matrix)
 
     fallback = build_deterministic_menu_fallback(meal_matrix, clinical_risks=resolved_risks)
     fallback_meals = fallback["meals"]
-    fallback_tips = _build_deterministic_tips(resolved_risks)
-    fallback_title = f"{preset_kcal} kcal Dengeli Günlük Beslenme Planı"
-    fallback_summary = _build_deterministic_summary(preset_kcal, resolved_risks, cleaned_style_note)
+    fallback_tips = _build_deterministic_tips(
+        resolved_risks, intensity=intensity, protein_level=protein_level
+    )
+    fallback_title = _build_deterministic_title(
+        preset_kcal, intensity=intensity, protein_level=protein_level
+    )
+    fallback_summary = _build_deterministic_summary(
+        preset_kcal,
+        resolved_risks,
+        cleaned_style_note,
+        intensity=intensity,
+        protein_level=protein_level,
+    )
 
     ai_payload = build_daily_plan_ai_payload(
         request_id=request_id,
@@ -587,6 +855,9 @@ async def generate_daily_diet_plan(
         age=resolved_age,
         clinical_risks=resolved_risks,
         style_note=cleaned_style_note,
+        intensity=intensity,
+        protein_level=protein_level,
+        goal=resolved_goal,
     )
 
     ai_available = False
@@ -639,6 +910,8 @@ async def generate_daily_diet_plan(
         title=title,
         target_kcal=round(resolved_target, 1),
         preset_kcal=preset_kcal,
+        intensity=intensity,
+        protein_level=protein_level,
         summary=summary,
         tips=tips,
         style_note=cleaned_style_note,

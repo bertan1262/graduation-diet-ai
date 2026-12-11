@@ -1,15 +1,73 @@
 import React from 'react';
 import Svg, { Path, Polyline, Circle } from 'react-native-svg';
-import { DietPlan, DietPlanSlotId } from '../../types';
+import {
+  DietPlan,
+  DietPlanSlotId,
+  PlanIntensity,
+  PlanProteinLevel,
+} from '../../types';
 
-export const CALORIE_PRESETS = [1200, 1400, 1500, 1600, 1800, 2000, 2200] as const;
+export const CALORIE_PRESETS = [
+  1200, 1400, 1500, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000,
+] as const;
 
 export const STYLE_NOTE_CHIPS = [
   'Pratik',
   'Vejetaryen ağırlıklı',
   'Ekonomik',
-  'Bol proteinli',
+  'Akdeniz tarzı',
 ] as const;
+
+export function getPlanIntensityLabel(intensity?: PlanIntensity): string {
+  switch (intensity) {
+    case 'light':
+      return 'Hafif';
+    case 'aggressive':
+      return 'Yoğun';
+    case 'moderate':
+    default:
+      return 'Dengeli';
+  }
+}
+
+export function getPlanProteinLevelLabel(proteinLevel?: PlanProteinLevel): string {
+  switch (proteinLevel) {
+    case 'high':
+      return 'Yüksek Protein';
+    case 'extra_high':
+      return 'Çok Yüksek (Sporcu)';
+    case 'standard':
+    default:
+      return 'Standart Protein';
+  }
+}
+
+export function getPlanProteinLevelShortLabel(proteinLevel?: PlanProteinLevel): string {
+  switch (proteinLevel) {
+    case 'high':
+      return 'Yüksek Protein';
+    case 'extra_high':
+      return 'Sporcu Protein';
+    case 'standard':
+    default:
+      return 'Standart Protein';
+  }
+}
+
+export function formatPlanProfileBadge(
+  intensity?: PlanIntensity,
+  proteinLevel?: PlanProteinLevel
+): string | null {
+  if (!intensity && !proteinLevel) return null;
+  const parts: string[] = [];
+  if (intensity) {
+    parts.push(getPlanIntensityLabel(intensity));
+  }
+  if (proteinLevel) {
+    parts.push(getPlanProteinLevelShortLabel(proteinLevel));
+  }
+  return parts.join(' • ');
+}
 
 export function getClosestCaloriePreset(targetKcal: number): number {
   const safeTarget = Number.isFinite(targetKcal) && targetKcal > 0 ? targetKcal : 2000;

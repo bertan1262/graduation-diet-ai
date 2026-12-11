@@ -45,6 +45,9 @@ async def generate_diet_plan_endpoint(
         gender=payload.gender,
         age=payload.age,
         clinical_risks=payload.clinical_risks,
+        intensity=payload.intensity,
+        protein_level=payload.protein_level,
+        goal=payload.goal,
         user=user,
         db=db,
     )

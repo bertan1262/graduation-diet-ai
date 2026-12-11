@@ -14,6 +14,7 @@ import { AppIcon } from '../common/AppIcon';
 import {
   formatExchangePortions,
   RefreshIcon,
+  ClockIcon,
   ChevronIcon,
 } from './planUtils';
 
@@ -23,6 +24,7 @@ export interface PlanTimelineProps {
   highlightedSlotId: DietPlanSlotId | null;
   regeneratingSlotId: DietPlanSlotId | null;
   isDarkMode: boolean;
+  defaultExpanded?: boolean;
   onMarkEaten: (slotId: DietPlanSlotId) => void;
   onUnmarkEaten: (slotId: DietPlanSlotId) => void;
   onRegenerateSlot: (slotId: DietPlanSlotId) => void;
@@ -34,6 +36,7 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
   highlightedSlotId,
   regeneratingSlotId,
   isDarkMode,
+  defaultExpanded = false,
   onMarkEaten,
   onUnmarkEaten,
   onRegenerateSlot,
@@ -41,6 +44,7 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
+  const [isSectionExpanded, setIsSectionExpanded] = useState(defaultExpanded);
   const [expandedOverride, setExpandedOverride] = useState<{
     planId: string;
     slotId: DietPlanSlotId | null;
@@ -53,6 +57,19 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
       : highlightedSlotId;
 
   const completedCount = plan.slots.filter((s) => Boolean(todayCompletions[s.slotId])).length;
+
+  const nextSlot = useMemo(() => {
+    if (highlightedSlotId) {
+      const found = plan.slots.find((s) => s.slotId === highlightedSlotId);
+      if (found) return found;
+    }
+    return plan.slots.find((s) => !todayCompletions[s.slotId]) ?? null;
+  }, [plan.slots, highlightedSlotId, todayCompletions]);
+
+  const toggleSection = () => {
+    Haptics.selectionAsync().catch(() => {});
+    setIsSectionExpanded((prev) => !prev);
+  };
 
   const toggleExpand = (slotId: DietPlanSlotId) => {
     setExpandedOverride({
@@ -71,10 +88,23 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
     }
   };
 
+  const collapsedPreviewText = nextSlot
+    ? `Sıradaki: ${nextSlot.label} (${nextSlot.time}) • ${
+        nextSlot.instructions[0] ?? `${Math.round(nextSlot.targetKcal)} kcal`
+      }`
+    : 'Bugünkü tüm plan öğünleri tamamlandı';
+
   return (
     <View style={styles.card}>
-      {/* Section Header */}
-      <View style={styles.headerRow}>
+      {/* Collapsible Section Header */}
+      <TouchableOpacity
+        style={[
+          styles.headerRow,
+          !isSectionExpanded && styles.headerRowCollapsed,
+        ]}
+        onPress={toggleSection}
+        activeOpacity={0.78}
+      >
         <View style={styles.headerLeft}>
           <View style={styles.sectionEyebrowRow}>
             <AppIcon
@@ -87,15 +117,55 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
           <Text style={styles.sectionTitle}>Günlük Plan Akışı</Text>
         </View>
 
-        <View style={styles.counterChip}>
-          <Text style={styles.counterChipText}>
-            {completedCount}/{plan.slots.length} Tamam
-          </Text>
+        <View style={styles.headerRight}>
+          <View style={styles.counterChip}>
+            <Text style={styles.counterChipText}>
+              {completedCount}/{plan.slots.length} Tamam
+            </Text>
+          </View>
+          <View style={styles.togglePill}>
+            <Text style={styles.toggleText}>
+              {isSectionExpanded ? 'Gizle' : 'Göster'}
+            </Text>
+            <ChevronIcon
+              size={15}
+              color={isDarkMode ? theme.primary : Colors.primaryDark}
+              direction={isSectionExpanded ? 'up' : 'down'}
+            />
+          </View>
         </View>
-      </View>
+      </TouchableOpacity>
+
+      {/* Crisp 1-line next-meal preview when collapsed */}
+      {!isSectionExpanded && (
+        <TouchableOpacity
+          style={styles.collapsedPreviewRow}
+          onPress={toggleSection}
+          activeOpacity={0.78}
+        >
+          {nextSlot ? (
+            <ClockIcon
+              size={13}
+              color={isDarkMode ? theme.primary : Colors.primaryDark}
+            />
+          ) : (
+            <AppIcon
+              name="check"
+              size={13}
+              color={isDarkMode ? theme.primary : Colors.primaryDark}
+              strokeWidth={2.6}
+            />
+          )}
+          <Text style={styles.collapsedPreviewText} numberOfLines={1}>
+            {collapsedPreviewText}
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {/* 6-Slot Interactive Timeline */}
-      <View style={styles.timelineList}>
+      {isSectionExpanded && (
+        <>
+          <View style={styles.timelineList}>
         {plan.slots.map((slot, index) => {
           const isDone = Boolean(todayCompletions[slot.slotId]);
           const isHighlighted = slot.slotId === highlightedSlotId && !isDone;
@@ -286,38 +356,40 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
         })}
       </View>
 
-      {/* Optional collapsible plan tips */}
-      {plan.tips && plan.tips.length > 0 && (
-        <View style={styles.tipsSection}>
-          <TouchableOpacity
-            style={styles.tipsToggle}
-            onPress={() => setShowTips((prev) => !prev)}
-            activeOpacity={0.75}
-          >
-            <View style={styles.tipsToggleLeft}>
-              <AppIcon name="leaf" size={14} color={theme.primary} />
-              <Text style={styles.tipsToggleText}>
-                Diyetisyen Notları ({plan.tips.length})
-              </Text>
-            </View>
-            <ChevronIcon
-              size={15}
-              color={theme.textMuted}
-              direction={showTips ? 'up' : 'down'}
-            />
-          </TouchableOpacity>
-
-          {showTips && (
-            <View style={styles.tipsList}>
-              {plan.tips.map((tip, idx) => (
-                <View key={`tip-${idx}`} style={styles.tipRow}>
-                  <View style={styles.tipDot} />
-                  <Text style={styles.tipText}>{tip}</Text>
+          {/* Optional collapsible plan tips */}
+          {plan.tips && plan.tips.length > 0 && (
+            <View style={styles.tipsSection}>
+              <TouchableOpacity
+                style={styles.tipsToggle}
+                onPress={() => setShowTips((prev) => !prev)}
+                activeOpacity={0.75}
+              >
+                <View style={styles.tipsToggleLeft}>
+                  <AppIcon name="leaf" size={14} color={theme.primary} />
+                  <Text style={styles.tipsToggleText}>
+                    Diyetisyen Notları ({plan.tips.length})
+                  </Text>
                 </View>
-              ))}
+                <ChevronIcon
+                  size={15}
+                  color={theme.textMuted}
+                  direction={showTips ? 'up' : 'down'}
+                />
+              </TouchableOpacity>
+
+              {showTips && (
+                <View style={styles.tipsList}>
+                  {plan.tips.map((tip, idx) => (
+                    <View key={`tip-${idx}`} style={styles.tipRow}>
+                      <View style={styles.tipDot} />
+                      <Text style={styles.tipText}>{tip}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           )}
-        </View>
+        </>
       )}
     </View>
   );
@@ -338,10 +410,19 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'flex-start',
+      gap: Spacing.sm,
       marginBottom: Spacing.md,
+    },
+    headerRowCollapsed: {
+      marginBottom: Spacing.sm,
     },
     headerLeft: {
       flex: 1,
+    },
+    headerRight: {
+      alignItems: 'flex-end',
+      gap: 6,
+      flexShrink: 0,
     },
     sectionEyebrowRow: {
       flexDirection: 'row',
@@ -370,6 +451,40 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       ...Typography.tiny,
       fontWeight: '700',
       color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    togglePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 3,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    toggleText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    collapsedPreviewRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: Spacing.sm,
+      borderRadius: BorderRadius.lg,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    collapsedPreviewText: {
+      ...Typography.caption,
+      fontSize: 12,
+      color: theme.textSecondary,
+      flex: 1,
     },
     timelineList: {
       gap: 2,

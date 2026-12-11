@@ -1,9 +1,12 @@
 import {
+  DietaryGoal,
   DietPlan,
   DietPlanExchange,
   DietPlanSlot,
   DietPlanSlotId,
   MealType,
+  PlanIntensity,
+  PlanProteinLevel,
 } from '../types';
 
 export interface DietPlanSlotMeta {
@@ -157,7 +160,280 @@ export const CALORIE_PRESETS: readonly CaloriePreset[] = [
       oil_seed: 1.0,
     },
   },
+  {
+    kcal: 2400,
+    label: '2400 kcal',
+    exchangeCounts: {
+      milk_yy: 3.0,
+      bread: 12.0,
+      meat: 6.0,
+      egg_cheese: 2.0,
+      vegetable: 4.0,
+      fruit: 5.0,
+      fat: 6.0,
+      oil_seed: 1.5,
+    },
+  },
+  {
+    kcal: 2600,
+    label: '2600 kcal',
+    exchangeCounts: {
+      milk_yy: 3.0,
+      bread: 13.0,
+      meat: 7.0,
+      egg_cheese: 2.0,
+      vegetable: 4.5,
+      fruit: 5.0,
+      fat: 6.5,
+      oil_seed: 1.5,
+    },
+  },
+  {
+    kcal: 2800,
+    label: '2800 kcal',
+    exchangeCounts: {
+      milk_yy: 3.5,
+      bread: 14.0,
+      meat: 8.0,
+      egg_cheese: 2.5,
+      vegetable: 4.5,
+      fruit: 5.5,
+      fat: 7.0,
+      oil_seed: 1.5,
+    },
+  },
+  {
+    kcal: 3000,
+    label: '3000 kcal',
+    exchangeCounts: {
+      milk_yy: 4.0,
+      bread: 14.5,
+      meat: 8.5,
+      egg_cheese: 2.5,
+      vegetable: 5.0,
+      fruit: 6.0,
+      fat: 7.0,
+      oil_seed: 2.0,
+    },
+  },
 ] as const;
+
+export type PlanGoalInput =
+  | DietaryGoal
+  | 'lose_weight'
+  | 'gain_muscle'
+  | 'maintain'
+  | string
+  | null
+  | undefined;
+
+export function normalizePlanGoal(
+  goal?: PlanGoalInput
+): 'lose_weight' | 'gain_muscle' | 'maintain' {
+  if (goal === 'lose_weight' || goal === 'weight_loss') return 'lose_weight';
+  if (goal === 'gain_muscle' || goal === 'muscle_gain') return 'gain_muscle';
+  return 'maintain';
+}
+
+export function computeAutoTargetKcal(
+  baseKcal?: number | null,
+  goal?: PlanGoalInput,
+  intensity: PlanIntensity = 'moderate',
+  gender?: 'male' | 'female' | string | null
+): number {
+  const safeBase =
+    typeof baseKcal === 'number' && Number.isFinite(baseKcal) && baseKcal > 0
+      ? baseKcal
+      : 2000;
+  const normalizedGoal = normalizePlanGoal(goal);
+
+  let delta = 0;
+  if (intensity === 'light') {
+    delta =
+      normalizedGoal === 'lose_weight'
+        ? 150
+        : normalizedGoal === 'gain_muscle'
+        ? -100
+        : 0;
+  } else if (intensity === 'aggressive') {
+    delta =
+      normalizedGoal === 'lose_weight'
+        ? -250
+        : normalizedGoal === 'gain_muscle'
+        ? 250
+        : -150;
+  }
+
+  const minKcal = gender === 'male' ? 1500 : 1200;
+  const maxKcal = 3000;
+  return Math.round(Math.max(minKcal, Math.min(maxKcal, safeBase + delta)));
+}
+
+const EXCHANGE_FOOD_BY_ID: Record<string, ExchangeFoodDefinition> = Object.fromEntries(
+  DEFAULT_EXCHANGE_FOODS.map((food) => [food.id, food])
+);
+
+const UPWARD_CALIBRATION_STEPS: readonly [string, number][] = [
+  ['bread', 0.5],
+  ['meat', 0.5],
+  ['fat', 0.5],
+];
+
+const PROTEIN_UPWARD_CALIBRATION_STEPS: readonly [string, number][] = [
+  ['meat', 0.5],
+  ['bread', 0.5],
+  ['fat', 0.5],
+];
+
+const DOWNWARD_CALIBRATION_STEPS: readonly [string, number, number][] = [
+  ['bread', 0.5, 2.0],
+  ['fat', 0.5, 1.5],
+  ['fruit', 0.5, 2.0],
+  ['oil_seed', 0.5, 0.0],
+];
+
+function sumExchangeKcal(counts: Record<string, number>): number {
+  let kcal = 0;
+  for (const [foodId, portions] of Object.entries(counts)) {
+    const def = EXCHANGE_FOOD_BY_ID[foodId];
+    if (!def || !Number.isFinite(portions) || portions <= 0) continue;
+    kcal += def.kcal * portions;
+  }
+  return Math.round(kcal * 100) / 100;
+}
+
+function sumExchangeProteinGrams(counts: Record<string, number>): number {
+  let protein = 0;
+  for (const [foodId, portions] of Object.entries(counts)) {
+    const def = EXCHANGE_FOOD_BY_ID[foodId];
+    if (!def || !Number.isFinite(portions) || portions <= 0) continue;
+    protein += def.protein * portions;
+  }
+  return protein;
+}
+
+function roundHalfStep(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
+export function calibrateExchangeCounts(
+  exchangeCounts: Record<string, number>,
+  presetKcal: number,
+  preferProteinUp = false
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [key, val] of Object.entries(exchangeCounts)) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) {
+      counts[key] = Math.round(num * 100) / 100;
+    }
+  }
+
+  const upSteps = preferProteinUp ? PROTEIN_UPWARD_CALIBRATION_STEPS : UPWARD_CALIBRATION_STEPS;
+  let currentKcal = sumExchangeKcal(counts);
+  let upIdx = 0;
+  let downIdx = 0;
+
+  for (let i = 0; i < 16; i += 1) {
+    const gap = presetKcal - currentKcal;
+    if (Math.abs(gap) < 30) break;
+
+    if (gap > 0) {
+      let applied = false;
+      for (let offset = 0; offset < upSteps.length; offset += 1) {
+        const [foodId, step] = upSteps[(upIdx + offset) % upSteps.length];
+        const stepKcal = (EXCHANGE_FOOD_BY_ID[foodId]?.kcal ?? 0) * step;
+        if (stepKcal > 0 && Math.abs(currentKcal + stepKcal - presetKcal) < Math.abs(gap)) {
+          counts[foodId] = Math.round(((counts[foodId] ?? 0) + step) * 100) / 100;
+          currentKcal = sumExchangeKcal(counts);
+          upIdx = (upIdx + offset + 1) % upSteps.length;
+          applied = true;
+          break;
+        }
+      }
+      if (!applied) break;
+    } else {
+      let applied = false;
+      for (let offset = 0; offset < DOWNWARD_CALIBRATION_STEPS.length; offset += 1) {
+        const [foodId, step, floorVal] =
+          DOWNWARD_CALIBRATION_STEPS[(downIdx + offset) % DOWNWARD_CALIBRATION_STEPS.length];
+        const existing = counts[foodId] ?? 0;
+        if (existing - step < floorVal - 1e-6) continue;
+        const stepKcal = (EXCHANGE_FOOD_BY_ID[foodId]?.kcal ?? 0) * step;
+        if (stepKcal > 0 && Math.abs(currentKcal - stepKcal - presetKcal) < Math.abs(gap)) {
+          const nextVal = Math.round((existing - step) * 100) / 100;
+          if (nextVal <= 0) {
+            delete counts[foodId];
+          } else {
+            counts[foodId] = nextVal;
+          }
+          currentKcal = sumExchangeKcal(counts);
+          downIdx = (downIdx + offset + 1) % DOWNWARD_CALIBRATION_STEPS.length;
+          applied = true;
+          break;
+        }
+      }
+      if (!applied) break;
+    }
+  }
+
+  return counts;
+}
+
+export function applyProteinLevelToExchanges(
+  counts: Record<string, number>,
+  proteinLevel: PlanProteinLevel,
+  presetKcal: number
+): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const [key, val] of Object.entries(counts)) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) {
+      next[key] = Math.round(num * 100) / 100;
+    }
+  }
+
+  if (proteinLevel === 'standard') {
+    return next;
+  }
+
+  if (proteinLevel === 'high') {
+    const meatBoost = presetKcal >= 2200 ? 2.0 : 1.5;
+    next.meat = roundHalfStep((next.meat ?? 0) + meatBoost);
+    if (presetKcal >= 2000) {
+      next.milk_yy = roundHalfStep((next.milk_yy ?? 0) + 0.5);
+    }
+    if ((next.bread ?? 0) > 0) {
+      next.bread = roundHalfStep(Math.max(2.0, (next.bread ?? 0) - meatBoost));
+    }
+    if ((next.fat ?? 0) > 0) {
+      next.fat = roundHalfStep(Math.max(1.5, (next.fat ?? 0) - 0.5));
+    }
+    return calibrateExchangeCounts(next, presetKcal, true);
+  }
+
+  // extra_high
+  const meatBoost = presetKcal >= 2200 ? 3.5 : 3.0;
+  next.meat = roundHalfStep((next.meat ?? 0) + meatBoost);
+  next.egg_cheese = roundHalfStep((next.egg_cheese ?? 0) + 1.0);
+  if ((next.bread ?? 0) > 0) {
+    next.bread = roundHalfStep(Math.max(2.0, (next.bread ?? 0) - meatBoost));
+  }
+  if ((next.fat ?? 0) > 0) {
+    next.fat = roundHalfStep(Math.max(1.5, (next.fat ?? 0) - 1.5));
+  }
+  return calibrateExchangeCounts(next, presetKcal, true);
+}
+
+export function estimatePlanProteinGrams(
+  presetKcal: number,
+  proteinLevel: PlanProteinLevel = 'standard'
+): number {
+  const preset = getClosestPreset(presetKcal);
+  const baseCounts = calibrateExchangeCounts(preset.exchangeCounts, preset.kcal);
+  const adjustedCounts = applyProteinLevelToExchanges(baseCounts, proteinLevel, preset.kcal);
+  return Math.round(sumExchangeProteinGrams(adjustedCounts));
+}
 
 export function getClosestPreset(targetKcal: number): CaloriePreset {
   const safeTarget = Number.isFinite(targetKcal) && targetKcal > 0 ? targetKcal : 2000;
@@ -562,15 +838,39 @@ function buildClinicalTips(risks?: ClinicalRiskFlags, styleNote?: string | null)
 export interface OfflinePlanOptions {
   targetKcal?: number;
   styleNote?: string;
+  intensity?: PlanIntensity;
+  proteinLevel?: PlanProteinLevel;
+  goal?: PlanGoalInput;
   gender?: 'male' | 'female';
   age?: number;
   clinicalRisks?: ClinicalRiskFlags;
 }
 
+const INTENSITY_TITLE_LABELS: Record<PlanIntensity, string> = {
+  light: 'Hafif',
+  moderate: 'Dengeli',
+  aggressive: 'Yoğun',
+};
+
+const PROTEIN_TITLE_LABELS: Record<PlanProteinLevel, string> = {
+  standard: 'Standart Protein',
+  high: 'Yüksek Proteinli',
+  extra_high: 'Çok Yüksek Proteinli',
+};
+
 export function generateDietPlanOffline(opts?: OfflinePlanOptions): DietPlan {
-  const requestedKcal = opts?.targetKcal && opts.targetKcal > 0 ? opts.targetKcal : 2000;
-  const preset = getClosestPreset(requestedKcal);
-  const matrix = autoDistributeExchanges(preset.exchangeCounts);
+  const intensity: PlanIntensity = opts?.intensity ?? 'moderate';
+  const proteinLevel: PlanProteinLevel = opts?.proteinLevel ?? 'standard';
+  const effectiveTargetKcal = computeAutoTargetKcal(
+    opts?.targetKcal,
+    opts?.goal,
+    intensity,
+    opts?.gender
+  );
+  const preset = getClosestPreset(effectiveTargetKcal);
+  const baseCounts = calibrateExchangeCounts(preset.exchangeCounts, preset.kcal);
+  const adjustedCounts = applyProteinLevelToExchanges(baseCounts, proteinLevel, preset.kcal);
+  const matrix = autoDistributeExchanges(adjustedCounts);
   const foodMap = new Map(DEFAULT_EXCHANGE_FOODS.map((f) => [f.id, f]));
 
   const slots: DietPlanSlot[] = DIET_PLAN_SLOTS_META.map((meta) => {
@@ -620,18 +920,24 @@ export function generateDietPlanOffline(opts?: OfflinePlanOptions): DietPlan {
 
   const totalPlanKcal = slots.reduce((sum, s) => sum + s.targetKcal, 0);
   const cleanNote = opts?.styleNote?.trim() || null;
+  const intensityLabel = INTENSITY_TITLE_LABELS[intensity];
+  const proteinLabel = PROTEIN_TITLE_LABELS[proteinLevel];
+  const defaultTitle =
+    proteinLevel === 'standard'
+      ? `${preset.kcal} kcal ${intensityLabel} Klinik Diyet Planı`
+      : `${preset.kcal} kcal ${intensityLabel} • ${proteinLabel} Plan`;
 
   return {
     id: `plan-local-${Date.now()}`,
     createdAt: new Date().toISOString(),
-    title: cleanNote
-      ? `${preset.kcal} kcal ${cleanNote} Günlük Plan`
-      : `${preset.kcal} kcal Dengeli Klinik Diyet Planı`,
+    title: cleanNote ? `${preset.kcal} kcal ${cleanNote} Günlük Plan` : defaultTitle,
     targetKcal: Math.round(totalPlanKcal),
     presetKcal: preset.kcal,
-    summary: `Türkiye Besin Değişim Listesi ile dengelenmiş, ${preset.kcal} kcal hedef kalorili 6 öğünlük günlük beslenme planınız hazır.`,
+    summary: `Türkiye Besin Değişim Listesi ile dengelenmiş, ${preset.kcal} kcal hedef kalorili (${intensityLabel}, ${proteinLabel.toLocaleLowerCase('tr-TR')}) 6 öğünlük günlük beslenme planınız hazır.`,
     tips: buildClinicalTips(opts?.clinicalRisks, cleanNote),
     styleNote: cleanNote,
+    intensity,
+    proteinLevel,
     slots,
     aiAvailable: false,
     model: 'offline-exchange-engine',

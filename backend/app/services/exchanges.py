@@ -75,6 +75,26 @@ CALORIE_PRESETS: List[Dict[str, Any]] = [
         "label": "2200 kcal",
         "exchange_counts": {"milk_yy": 3.0, "bread": 10.0, "meat": 5.0, "egg_cheese": 2.0, "vegetable": 4.0, "fruit": 4.5, "fat": 5.0, "oil_seed": 1.0},
     },
+    {
+        "kcal": 2400,
+        "label": "2400 kcal",
+        "exchange_counts": {"milk_yy": 3.0, "bread": 12.0, "meat": 6.0, "egg_cheese": 2.0, "vegetable": 4.0, "fruit": 5.0, "fat": 6.0, "oil_seed": 1.5},
+    },
+    {
+        "kcal": 2600,
+        "label": "2600 kcal",
+        "exchange_counts": {"milk_yy": 3.0, "bread": 13.0, "meat": 7.0, "egg_cheese": 2.0, "vegetable": 4.5, "fruit": 5.0, "fat": 6.5, "oil_seed": 1.5},
+    },
+    {
+        "kcal": 2800,
+        "label": "2800 kcal",
+        "exchange_counts": {"milk_yy": 3.5, "bread": 14.0, "meat": 8.0, "egg_cheese": 2.5, "vegetable": 4.5, "fruit": 5.5, "fat": 7.0, "oil_seed": 1.5},
+    },
+    {
+        "kcal": 3000,
+        "label": "3000 kcal",
+        "exchange_counts": {"milk_yy": 4.0, "bread": 14.5, "meat": 8.5, "egg_cheese": 2.5, "vegetable": 5.0, "fruit": 6.0, "fat": 7.0, "oil_seed": 2.0},
+    },
 ]
 
 CLINICAL_RISK_DESCRIPTORS: Dict[str, Dict[str, Any]] = {

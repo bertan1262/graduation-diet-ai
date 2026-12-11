@@ -15,8 +15,10 @@ import { AppIcon } from '../common/AppIcon';
 import {
   getHighlightedSlotId,
   getSlotTimingBadge,
+  formatPlanProfileBadge,
   RefreshIcon,
   ClockIcon,
+  ChevronIcon,
 } from './planUtils';
 
 export interface TodayPlanHeroProps {
@@ -63,6 +65,7 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
 
   const [pulseAnim] = useState(() => new Animated.Value(0.55));
   const [generatingStage, setGeneratingStage] = useState<0 | 1>(0);
+  const [isExpanded, setIsExpanded] = useState(true);
 
   useEffect(() => {
     if (status !== 'generating') {
@@ -187,11 +190,21 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
   const isRegeneratingHighlighted =
     Boolean(highlightedSlot) && regeneratingSlotId === highlightedSlot?.slotId;
   const firstTip = plan.tips && plan.tips.length > 0 ? plan.tips[0] : null;
+  const profileBadgeText = formatPlanProfileBadge(plan.intensity, plan.proteinLevel);
+
+  const toggleExpanded = () => {
+    Haptics.selectionAsync().catch(() => {});
+    setIsExpanded((prev) => !prev);
+  };
 
   return (
     <View style={styles.heroCard}>
-      {/* Plan Header: Title, Target Kcal, AI Badge */}
-      <View style={styles.planTopRow}>
+      {/* Collapsible Plan Header: Title, Target Kcal, AI & Intensity/Protein Badges */}
+      <TouchableOpacity
+        style={styles.planTopRow}
+        onPress={toggleExpanded}
+        activeOpacity={0.8}
+      >
         <View style={styles.planTitleCol}>
           <View style={styles.eyebrowRow}>
             <View style={styles.eyebrowBadge}>
@@ -214,18 +227,40 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
             </View>
           </View>
 
-          <Text style={styles.planTitle} numberOfLines={2}>
+          <Text style={styles.planTitle} numberOfLines={isExpanded ? 2 : 1}>
             {plan.title}
           </Text>
-          <Text style={styles.planMeta}>
-            Hedef {Math.round(plan.targetKcal)} kcal • {completedCount}/{totalSlots} öğün tamamlandı
-            {plan.styleNote ? ` • ${plan.styleNote}` : ''}
-          </Text>
-          {Boolean(plan.summary && plan.summary.trim()) && (
-            <Text style={styles.planSummaryText}>{plan.summary.trim()}</Text>
+
+          <View style={styles.planMetaRow}>
+            <Text style={styles.planMeta}>
+              Hedef {Math.round(plan.targetKcal)} kcal • {completedCount}/{totalSlots} öğün
+              {isExpanded && plan.styleNote ? ` • ${plan.styleNote}` : ''}
+            </Text>
+          </View>
+
+          {Boolean(profileBadgeText) && (
+            <View style={styles.profileBadgePill}>
+              <AppIcon
+                name="target"
+                size={11}
+                color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
+              />
+              <Text style={styles.profileBadgeText}>{profileBadgeText}</Text>
+            </View>
           )}
         </View>
-      </View>
+
+        <View style={styles.collapseTogglePill}>
+          <Text style={styles.collapseToggleText}>
+            {isExpanded ? 'Gizle' : 'Göster'}
+          </Text>
+          <ChevronIcon
+            size={15}
+            color={isDarkMode ? theme.primary : Colors.primaryDark}
+            direction={isExpanded ? 'up' : 'down'}
+          />
+        </View>
+      </TouchableOpacity>
 
       {/* Generating overlay pill when refreshing an existing plan */}
       {status === 'generating' && (
@@ -242,128 +277,143 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
         </Animated.View>
       )}
 
-      {/* Slim completion progress bar */}
-      <View style={styles.progressBarWrap}>
+      {/* Slim completion progress bar (always visible) */}
+      <View
+        style={[
+          styles.progressBarWrap,
+          !isExpanded && styles.progressBarWrapCollapsed,
+        ]}
+      >
         <View style={styles.progressTrack}>
           <View style={[styles.progressFill, { width: `${progressPercent}%` }]} />
         </View>
-        <Text style={styles.progressLabel}>%{progressPercent}</Text>
+        <Text style={styles.progressLabel}>
+          {isExpanded ? `%${progressPercent}` : `${completedCount}/${totalSlots}`}
+        </Text>
       </View>
 
-      {/* Günün AI İpucu */}
-      {Boolean(firstTip) && (
-        <View style={styles.tipBanner}>
-          <View style={styles.tipBannerIcon}>
-            <AppIcon
-              name="sparkles"
-              size={13}
-              color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
-            />
-          </View>
-          <View style={styles.tipBannerTextCol}>
-            <Text style={styles.tipBannerLabel}>GÜNÜN AI İPUCU</Text>
-            <Text style={styles.tipBannerText}>{firstTip}</Text>
-          </View>
-        </View>
-      )}
+      {isExpanded && (
+        <>
+          {Boolean(plan.summary && plan.summary.trim()) && (
+            <Text style={styles.planSummaryText}>{plan.summary.trim()}</Text>
+          )}
 
-      {/* All 6 slots completed celebration OR Highlighted next/current slot */}
-      {allCompleted ? (
-        <View style={styles.completedBox}>
-          <View style={styles.completedIconCircle}>
-            <AppIcon name="check" size={20} color="#FFFFFF" strokeWidth={2.5} />
-          </View>
-          <View style={styles.completedTextCol}>
-            <Text style={styles.completedTitle}>Bugünkü tüm öğünlerini tamamladın</Text>
-            <Text style={styles.completedDesc}>
-              {plan.summary || '6 öğünlük planına eksiksiz uydun. Harika bir beslenme disiplini!'}
-            </Text>
-          </View>
-        </View>
-      ) : highlightedSlot ? (
-        <View style={styles.slotFocusCard}>
-          <View style={styles.slotFocusHeader}>
-            <View style={styles.slotFocusTitleGroup}>
-              <View style={styles.timingPill}>
-                <ClockIcon size={12} color={isDarkMode ? '#6EE7B7' : Colors.primaryDark} />
-                <Text style={styles.timingPillText}>
-                  {getSlotTimingBadge(highlightedSlot.time, now)} • {highlightedSlot.time}
+          {/* Günün AI İpucu */}
+          {Boolean(firstTip) && (
+            <View style={styles.tipBanner}>
+              <View style={styles.tipBannerIcon}>
+                <AppIcon
+                  name="sparkles"
+                  size={13}
+                  color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
+                />
+              </View>
+              <View style={styles.tipBannerTextCol}>
+                <Text style={styles.tipBannerLabel}>GÜNÜN AI İPUCU</Text>
+                <Text style={styles.tipBannerText}>{firstTip}</Text>
+              </View>
+            </View>
+          )}
+
+          {/* All 6 slots completed celebration OR Highlighted next/current slot */}
+          {allCompleted ? (
+            <View style={styles.completedBox}>
+              <View style={styles.completedIconCircle}>
+                <AppIcon name="check" size={20} color="#FFFFFF" strokeWidth={2.5} />
+              </View>
+              <View style={styles.completedTextCol}>
+                <Text style={styles.completedTitle}>Bugünkü tüm öğünlerini tamamladın</Text>
+                <Text style={styles.completedDesc}>
+                  {plan.summary || '6 öğünlük planına eksiksiz uydun. Harika bir beslenme disiplini!'}
                 </Text>
               </View>
-              <Text style={styles.slotFocusLabel}>{highlightedSlot.label}</Text>
             </View>
+          ) : highlightedSlot ? (
+            <View style={styles.slotFocusCard}>
+              <View style={styles.slotFocusHeader}>
+                <View style={styles.slotFocusTitleGroup}>
+                  <View style={styles.timingPill}>
+                    <ClockIcon size={12} color={isDarkMode ? '#6EE7B7' : Colors.primaryDark} />
+                    <Text style={styles.timingPillText}>
+                      {getSlotTimingBadge(highlightedSlot.time, now)} • {highlightedSlot.time}
+                    </Text>
+                  </View>
+                  <Text style={styles.slotFocusLabel}>{highlightedSlot.label}</Text>
+                </View>
 
-            <View style={styles.kcalChip}>
-              <Text style={styles.kcalChipValue}>{Math.round(highlightedSlot.targetKcal)}</Text>
-              <Text style={styles.kcalChipUnit}>kcal</Text>
-            </View>
-          </View>
-
-          {/* Macro quick glance */}
-          <View style={styles.macroPillRow}>
-            <View style={styles.macroPill}>
-              <View style={[styles.macroDot, { backgroundColor: Colors.protein }]} />
-              <Text style={styles.macroPillText}>P {Math.round(highlightedSlot.proteinG)}g</Text>
-            </View>
-            <View style={styles.macroPill}>
-              <View style={[styles.macroDot, { backgroundColor: Colors.carbs }]} />
-              <Text style={styles.macroPillText}>K {Math.round(highlightedSlot.carbsG)}g</Text>
-            </View>
-            <View style={styles.macroPill}>
-              <View style={[styles.macroDot, { backgroundColor: Colors.fat }]} />
-              <Text style={styles.macroPillText}>Y {Math.round(highlightedSlot.fatG)}g</Text>
-            </View>
-          </View>
-
-          {/* Turkish Food Instructions */}
-          <View style={styles.instructionsList}>
-            {highlightedSlot.instructions.map((line, index) => (
-              <View key={`${highlightedSlot.slotId}-ins-${index}`} style={styles.instructionRow}>
-                <View style={styles.instructionBullet} />
-                <Text style={styles.instructionText}>{line}</Text>
+                <View style={styles.kcalChip}>
+                  <Text style={styles.kcalChipValue}>{Math.round(highlightedSlot.targetKcal)}</Text>
+                  <Text style={styles.kcalChipUnit}>kcal</Text>
+                </View>
               </View>
-            ))}
-          </View>
 
-          {/* Instant Action Buttons: Yedim + Değiştir */}
-          <View style={styles.slotActionsRow}>
-            <TouchableOpacity
-              style={styles.eatButton}
-              onPress={() => {
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-                onMarkEaten(highlightedSlot.slotId);
-              }}
-              activeOpacity={0.85}
-            >
-              <AppIcon name="check" size={16} color={theme.textInverse} strokeWidth={2.5} />
-              <Text style={styles.eatButtonText}>Yedim</Text>
-            </TouchableOpacity>
+              {/* Macro quick glance */}
+              <View style={styles.macroPillRow}>
+                <View style={styles.macroPill}>
+                  <View style={[styles.macroDot, { backgroundColor: Colors.protein }]} />
+                  <Text style={styles.macroPillText}>P {Math.round(highlightedSlot.proteinG)}g</Text>
+                </View>
+                <View style={styles.macroPill}>
+                  <View style={[styles.macroDot, { backgroundColor: Colors.carbs }]} />
+                  <Text style={styles.macroPillText}>K {Math.round(highlightedSlot.carbsG)}g</Text>
+                </View>
+                <View style={styles.macroPill}>
+                  <View style={[styles.macroDot, { backgroundColor: Colors.fat }]} />
+                  <Text style={styles.macroPillText}>Y {Math.round(highlightedSlot.fatG)}g</Text>
+                </View>
+              </View>
 
-            <TouchableOpacity
-              style={[
-                styles.swapButton,
-                isRegeneratingHighlighted && styles.swapButtonDisabled,
-              ]}
-              onPress={() => {
-                if (isRegeneratingHighlighted) return;
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                onRegenerateSlot(highlightedSlot.slotId);
-              }}
-              disabled={isRegeneratingHighlighted}
-              activeOpacity={0.8}
-            >
-              {isRegeneratingHighlighted ? (
-                <ActivityIndicator size="small" color={theme.textSecondary} />
-              ) : (
-                <RefreshIcon size={15} color={theme.textSecondary} />
-              )}
-              <Text style={styles.swapButtonText}>
-                {isRegeneratingHighlighted ? 'Değiştiriliyor...' : 'Değiştir'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : null}
+              {/* Turkish Food Instructions */}
+              <View style={styles.instructionsList}>
+                {highlightedSlot.instructions.map((line, index) => (
+                  <View key={`${highlightedSlot.slotId}-ins-${index}`} style={styles.instructionRow}>
+                    <View style={styles.instructionBullet} />
+                    <Text style={styles.instructionText}>{line}</Text>
+                  </View>
+                ))}
+              </View>
+
+              {/* Instant Action Buttons: Yedim + Değiştir */}
+              <View style={styles.slotActionsRow}>
+                <TouchableOpacity
+                  style={styles.eatButton}
+                  onPress={() => {
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                    onMarkEaten(highlightedSlot.slotId);
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <AppIcon name="check" size={16} color={theme.textInverse} strokeWidth={2.5} />
+                  <Text style={styles.eatButtonText}>Yedim</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.swapButton,
+                    isRegeneratingHighlighted && styles.swapButtonDisabled,
+                  ]}
+                  onPress={() => {
+                    if (isRegeneratingHighlighted) return;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    onRegenerateSlot(highlightedSlot.slotId);
+                  }}
+                  disabled={isRegeneratingHighlighted}
+                  activeOpacity={0.8}
+                >
+                  {isRegeneratingHighlighted ? (
+                    <ActivityIndicator size="small" color={theme.textSecondary} />
+                  ) : (
+                    <RefreshIcon size={15} color={theme.textSecondary} />
+                  )}
+                  <Text style={styles.swapButtonText}>
+                    {isRegeneratingHighlighted ? 'Değiştiriliyor...' : 'Değiştir'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
+        </>
+      )}
     </View>
   );
 };
@@ -423,6 +473,7 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'flex-start',
+      gap: Spacing.sm,
     },
     planTitleCol: {
       flex: 1,
@@ -432,18 +483,57 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       fontSize: 19,
       color: theme.textPrimary,
     },
+    planMetaRow: {
+      marginTop: 2,
+    },
     planMeta: {
       ...Typography.caption,
       fontSize: 12,
       color: theme.textMuted,
-      marginTop: 2,
+    },
+    profileBadgePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      gap: 4,
+      marginTop: 6,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#ECFDF5',
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.3)' : '#A7F3D0',
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 3,
+      borderRadius: BorderRadius.full,
+    },
+    profileBadgeText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    collapseTogglePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+      flexShrink: 0,
+    },
+    collapseToggleText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
     planSummaryText: {
       ...Typography.caption,
       fontSize: 12,
       lineHeight: 18,
       color: theme.textSecondary,
-      marginTop: 6,
+      marginBottom: Spacing.md,
     },
     refreshingBanner: {
       flexDirection: 'row',
@@ -552,6 +642,10 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       gap: Spacing.sm,
       marginTop: Spacing.md,
       marginBottom: Spacing.md,
+    },
+    progressBarWrapCollapsed: {
+      marginTop: Spacing.sm + 2,
+      marginBottom: 0,
     },
     progressTrack: {
       flex: 1,

@@ -266,6 +266,9 @@ export interface DietPlanSlot {
   instructions: string[];
 }
 
+export type PlanIntensity = 'light' | 'moderate' | 'aggressive';
+export type PlanProteinLevel = 'standard' | 'high' | 'extra_high';
+
 export interface DietPlan {
   id: string;
   createdAt: string;
@@ -275,6 +278,8 @@ export interface DietPlan {
   summary: string;
   tips: string[];
   styleNote?: string | null;
+  intensity?: PlanIntensity;
+  proteinLevel?: PlanProteinLevel;
   slots: DietPlanSlot[];
   aiAvailable: boolean;
   model: string;
