@@ -8,9 +8,32 @@ which is why some fields are camelCase.
 
 from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
+
+
+class ActivePlanSlotContext(BaseModel):
+    """Single meal slot snapshot from the user's active daily diet plan."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    slotId: str
+    label: str
+    time: str
+    instructions: List[str] = Field(default_factory=list)
+    targetKcal: float
+    done: bool = False
+
+
+class ActivePlanContext(BaseModel):
+    """Active daily diet plan summary sent alongside chat messages."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str
+    targetKcal: float
+    slots: List[ActivePlanSlotContext] = Field(default_factory=list)
 
 
 class UserDietContext(BaseModel):
@@ -34,6 +57,7 @@ class UserDietContext(BaseModel):
     targetWeightKg: Optional[float] = None
     bmr: Optional[float] = None
     recentMealNames: Optional[List[str]] = Field(default=None, max_length=20)
+    activePlan: Optional[ActivePlanContext] = None
 
 
 class ChatRequest(BaseModel):
@@ -64,6 +88,22 @@ class SuggestedMeal(BaseModel):
     sodiumMg: Optional[float] = Field(default=None, ge=0.0, le=50000.0)
 
 
+class PlanSwapSuggestion(BaseModel):
+    """Optional structured active-plan slot swap emitted via `[PLAN_SWAP]` tag."""
+
+    slotId: Literal["breakfast", "snack1", "lunch", "snack2", "dinner", "snack3"]
+    instructions: List[str] = Field(..., min_length=1, max_length=15)
+    reason: Optional[str] = Field(default=None, max_length=300)
+
+    @field_validator("instructions")
+    @classmethod
+    def _validate_non_empty_instructions(cls, v: List[str]) -> List[str]:
+        cleaned = [str(item).strip() for item in v if str(item).strip()]
+        if not cleaned:
+            raise ValueError("instructions must contain at least one non-empty item")
+        return cleaned
+
+
 class ChatResponse(BaseModel):
     id: str
     sender: Literal["assistant"] = "assistant"
@@ -73,6 +113,7 @@ class ChatResponse(BaseModel):
     safety_flag_triggered: bool = False
     isMedicalWarning: bool = False
     suggestedMeal: Optional[SuggestedMeal] = None
+    planSwap: Optional[PlanSwapSuggestion] = None
     model: Optional[str] = None
     ai_available: bool = True
 

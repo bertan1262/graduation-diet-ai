@@ -71,14 +71,17 @@ async function optimizeImageForAnalysis(sourceUri: string): Promise<{
 
 export interface CameraScreenProps {
   onNavigateToDashboard?: () => void;
+  onNavigateToChat?: () => void;
   isActive?: boolean;
 }
 
 export const CameraScreen: React.FC<CameraScreenProps> = ({
   onNavigateToDashboard,
+  onNavigateToChat,
   isActive = true,
 }) => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
+  const useMockData = useDietStore((state) => state.useMockData);
   const startBackgroundAnalysis = useDietStore((state) => state.startBackgroundAnalysis);
   const theme = getThemeColors(isDarkMode);
 
@@ -101,6 +104,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   const cameraRef = useRef<CameraView>(null);
   const lastScannedTimeRef = useRef<number>(0);
   const recognitionPromiseRef = useRef<Promise<RecognitionResponse | void> | null>(null);
+  const lastRecognitionErrorRef = useRef<string | null>(null);
 
   // Cycle flash modes: off -> on -> auto -> off
   const handleCycleFlash = () => {
@@ -230,6 +234,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
       setIsScanning(true);
 
       const rawUri = imageUri;
+      lastRecognitionErrorRef.current = null;
       recognitionPromiseRef.current = (async () => {
         try {
           const optimized = await optimizeImageForAnalysis(rawUri);
@@ -243,15 +248,20 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
           return res;
         } catch (err) {
           console.warn('Food recognition error:', err);
+          lastRecognitionErrorRef.current =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Yapay zekâ tabağınızı analiz edemedi. Lütfen tekrar deneyin.';
           return undefined;
         }
       })();
     } catch (error) {
       console.error('Fotoğraf çekilirken hata oluştu:', error);
-      Alert.alert(
-        'Çekim Hatası',
-        'Fotoğraf kaydedilirken bir hata oluştu. Lütfen tekrar deneyin.'
-      );
+      const errMsg =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Fotoğraf kaydedilirken bir hata oluştu. Lütfen tekrar deneyin.';
+      Alert.alert('Çekim Hatası', errMsg);
     } finally {
       setIsCapturing(false);
     }
@@ -298,6 +308,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
 
         // Concurrently query AI vision recognition service (live or mock) using Base64 data
         const payloadToAnalyze = finalBase64 || finalUri;
+        lastRecognitionErrorRef.current = null;
         recognitionPromiseRef.current = apiService
           .analyzeFoodImage(payloadToAnalyze)
           .then((res) => {
@@ -310,11 +321,19 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
           })
           .catch((err) => {
             console.warn('Food recognition error:', err);
+            lastRecognitionErrorRef.current =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Yapay zekâ tabağınızı analiz edemedi. Lütfen tekrar deneyin.';
           });
       }
     } catch (error) {
       console.error('Galeriden seçim yapılırken hata oluştu:', error);
-      Alert.alert('Galeri Hatası', 'Galeriden görsel seçilemedi.');
+      const errMsg =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Galeriden görsel seçilemedi.';
+      Alert.alert('Galeri Hatası', errMsg);
     } finally {
       setIsOpeningGallery(false);
       if (cameraRef.current) {
@@ -331,15 +350,21 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   const handleRunInBackground = () => {
     if (!capturedImage) return;
     const activeUri = capturedImage.uri;
-    const delayedPromise = new Promise<RecognitionResponse | void>((resolve) => {
+    const activePromise = recognitionPromiseRef.current;
+    const delayedPromise = new Promise<RecognitionResponse | void>((resolve, reject) => {
       setTimeout(async () => {
-        if (recognitionPromiseRef.current) {
+        if (activePromise) {
           try {
-            const res = await recognitionPromiseRef.current;
+            const res = await activePromise;
+            if (!res && lastRecognitionErrorRef.current) {
+              reject(new Error(lastRecognitionErrorRef.current));
+              return;
+            }
             resolve(res);
             return;
-          } catch {
-            // Fall through
+          } catch (err) {
+            reject(err);
+            return;
           }
         }
         resolve();
@@ -357,6 +382,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
   // Cancel scanning and return to live camera feed
   const handleCancelScan = () => {
     recognitionPromiseRef.current = null;
+    lastRecognitionErrorRef.current = null;
     setIsScanning(false);
     setCapturedImage(null);
     setDetectedFood(undefined);
@@ -381,6 +407,10 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
         analysis = await recognitionPromiseRef.current;
       } catch (err) {
         console.warn('Food recognition error:', err);
+        lastRecognitionErrorRef.current =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Yapay zekâ tabağınızı analiz edemedi. Lütfen tekrar deneyin.';
         analysis = undefined;
       } finally {
         setIsFinalizingAnalysis(false);
@@ -397,8 +427,10 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
     if (!isMockMode && !hasResults) {
       Alert.alert(
         'Analiz Başarısız',
-        'Yapay zekâ tabağınızı analiz edemedi. Lütfen tekrar deneyin.'
+        lastRecognitionErrorRef.current ||
+          'Yapay zekâ tabağınızı analiz edemedi. Lütfen tekrar deneyin.'
       );
+      lastRecognitionErrorRef.current = null;
       setCapturedImage(null);
       setDetectedFood(undefined);
       setDetectedFoods(undefined);
@@ -561,11 +593,16 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
                 ⚠️ Kamera izni reddedildi. Lütfen telefonunuzun Ayarlar menüsünden DietAI uygulamasına kamera izni verin.
               </Text>
               <TouchableOpacity
-                style={styles.settingsButton}
+                style={[
+                  styles.settingsButton,
+                  { backgroundColor: theme.surfaceSubtle, borderColor: theme.border },
+                ]}
                 onPress={() => Linking.openSettings()}
                 activeOpacity={0.8}
               >
-                <Text style={styles.settingsButtonText}>⚙️ Cihaz Ayarlarını Aç</Text>
+                <Text style={[styles.settingsButtonText, { color: theme.textPrimary }]}>
+                  ⚙️ Cihaz Ayarlarını Aç
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -606,6 +643,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
           detectedFoods={detectedFoods}
           onClose={handleCloseModal}
           onConfirm={handleConfirmMeal}
+          onAskDietitian={onNavigateToChat}
         />
       </View>
     );
@@ -760,7 +798,7 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
               isLoading={isCapturing || isBarcodeLoading}
               disabled={isCapturing || isBarcodeLoading}
             />
-            {cameraMode === 'barcode' && (
+            {cameraMode === 'barcode' && useMockData && (
               <Text style={styles.shutterHintText}>Dokun: Test Barkodu</Text>
             )}
           </View>

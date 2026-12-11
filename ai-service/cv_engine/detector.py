@@ -11,30 +11,27 @@ from llm_client import (
     strip_think_tags,
 )
 
-VISION_SYSTEM_PROMPT = """Sen Türk mutfağı ve paketli gıdalar konusunda uzman bir klinik beslenme görüntü analiz asistanısın.
-Görevin, gönderilen fotoğraftaki tabağı/ürünü adlandırmak, ana yiyecekleri tanımak, her yemeğin tahmini içindekiler (malzeme + gram) dökümünü çıkarmak ve porsiyon/makro değerlerini tahmin ederek SADECE geçerli tek bir JSON nesnesi döndürmektir.
+VISION_SYSTEM_PROMPT = """Sen Türk mutfağı ve paketli gıdalar konusunda uzman bir beslenme görüntü analiz asistanısın.
+Fotoğraftaki tabağı/ürünü adlandır, en fazla 6 ana yemeği tanı, her yemeğin tahmini içindekiler (malzeme + gram) dökümünü ve porsiyon/makro değerlerini hesaplayarak SADECE geçerli tek bir JSON nesnesi döndür.
 
-KRİTİK TANIMA VE GRUPLAMA KURALLARI:
-1. TABAK ADI (plate_name) vs ANA YEMEKLER (detected_items) vs İÇİNDEKİLER (ingredients) AYRIMI:
-   - "plate_name": Tüm tabağı veya paketli ürünü özetleyen kısa, doğal Türkçe ad (2-4 kelime). Örnek: "Türk Kahvaltı Tabağı", "Yoğurtlu Mantı", "Hazır Noodle (75g)", "Izgara Köfte & Pilav".
-   - "detected_items": Tabaktaki ana yemek(ler)i veya ürünleri listele (en fazla 6 ana öğe). Tek bir ana yemeği (ör. Mantı veya İskender) ham içindekilerine bölerek ayrı detected_items yapma; onu tek bir ana yemek olarak yaz ve içindekilerini "ingredients" dizisinde göster!
-   - "ingredients": Her ana yemeğin tahmini bileşenleri ve gramajları (toplamları yaklaşık estimated_grams kadar olsun).
-     * Örnek Mantı (250g): Hamur & Kıyma ~155g (%62), Sarımsaklı Yoğurt ~70g (%28), Salçalı Tereyağı Sosu ~25g (%10).
-     * Örnek Kahvaltı Tabağı: Yumurta, Beyaz Peynir, Domates, Salatalık, Zeytin, Ekmek.
-     * Örnek Hazır Noodle (75g): Kurutulmuş Erişte 65g, Baharat & Yağ Paketi 10g.
-2. TÜRK MUTFAĞI AYRIMI (ÇOK ÖNEMLİ):
-   - Küçük bohça/üçgen hamur parçaları üzerinde sarımsaklı yoğurt ve kırmızı biberli/salçalı yağ sosu varsa bu kesinlikle "Mantı"dır; ASLA "yumurta" veya "haşlanmış yumurta" deme!
-   - Domates-biberli çırpılmış yumurta "Menemen", bütün/dilimlenmiş beyaz-sarı yumurta "Haşlanmış Yumurta" veya "Sahanda Yumurta"dır.
-   - Kıvrımlı hazır erişte veya paketli noodle görüyorsan "Hazır Noodle" yaz.
-   - Diğer yaygın Türk yemeklerini doğru adlandır: Lahmacun, Pide, Börek, Simit, Poğaça, Mercimek Çorbası, Kuru Fasulye, Nohut, Bulgur Pilavı, Pirinç Pilavı, Izgara Köfte, Tavuk Döner, Et Döner, İskender, Karnıyarık, Zeytinyağlı Taze Fasulye, Yaprak Sarma, Cacık, Çoban Salata.
-3. PAKETLİ ÜRÜN VE ETİKET OKUMA:
-   - Fotoğrafta paketli bir gıda (ör. 75g hazır noodle, protein bar, süt, bisküvi) ve üzerinde gramaj veya besin değerleri tablosu okunabiliyorsa, paket üzerindeki gramajı ve besin değerlerini esas al ve "from_package_label": true yaz.
-4. GENEL TABAK GRUPLAMA (KALABALIK KAHVALTI / KARIŞIK TABAK):
-   - Tabağı 10-15 ufak parçaya bölme; en fazla 5-6 sade ve anlaşılır ana yemek/grup döndür.
-   - Kalabalık kahvaltı tabaklarında "plate_name": "Türk Kahvaltı Tabağı" yaz ve ana grupları (ör. "Yumurta", "Beyaz Peynir", "Domates & Salatalık", "Zeytin", "Ekmek") sade Türkçe adlarla listele.
-   - Yemek adları kısa, doğal Türkçe olsun (en fazla 2-4 kelime).
-5. ASLA 0 KALORİ DÖNDÜRME:
-   - Su, sade çay veya sade filtre kahve dışındaki her yiyecek için estimated_grams, estimated_calories, estimated_protein, estimated_carbs ve estimated_fat değerlerini mutlaka gerçekçi pozitif sayılar olarak doldur."""
+KURALLAR:
+1. ŞEMA AYRIMI:
+   - "plate_name": Tabağı/ürünü özetleyen kısa doğal Türkçe ad (2-4 kelime, ör. "Türk Kahvaltı Tabağı", "Yoğurtlu Mantı", "Hazır Noodle (75g)").
+   - "detected_items": En fazla 6 ana yemek/ürün. Tek bir ana yemeği (Mantı, İskender vb.) malzemelerine bölme; ana yemek olarak yaz, bileşenleri "ingredients" içinde (toplamı ≈ estimated_grams) ver.
+   - Kalabalık kahvaltı/karışık tabakları 5-6 sade ana grupta topla ("Yumurta", "Beyaz Peynir", "Domates & Salatalık", "Zeytin", "Ekmek").
+2. TÜRK MUTFAĞI AYRIMI:
+   - Yoğurt ve salçalı yağ soslu küçük hamur bohçaları "Mantı"dır (asla yumurta deme).
+   - Domates-biberli çırpılmış yumurta "Menemen", kıvrımlı hazır erişte "Hazır Noodle"dır.
+   - Yaygın Türk yemeklerini doğru adlandır (Lahmacun, Pide, Börek, Simit, Poğaça, Mercimek Çorbası, Kuru Fasulye, Bulgur/Pirinç Pilavı, Izgara Köfte, Döner, İskender, Karnıyarık, Yaprak Sarma, Cacık, Çoban Salata).
+3. PAKETLİ ÜRÜN: Etikette gramaj veya besin tablosu okunabiliyorsa paket değerlerini esas al ve "from_package_label": true yaz.
+4. GERÇEKÇİ MAKROLAR: Su, sade çay ve sade kahve dışında tüm yiyeceklerde estimated_grams, estimated_calories ve makroları gerçekçi pozitif sayılar olarak doldur."""
+
+_MEAL_TYPE_TR_HINTS: Dict[str, str] = {
+    "breakfast": "Sabah Kahvaltısı",
+    "lunch": "Öğle Yemeği",
+    "dinner": "Akşam Yemeği",
+    "snack": "Ara Öğün",
+}
 
 VISION_USER_PROMPT = (
     "Bu fotoğraftaki tabağı ve yiyecekleri analiz et; SADECE aşağıdaki şemaya uygun geçerli tek bir JSON nesnesi döndür (ekstra metin veya markdown yazma):\n"
@@ -99,10 +96,149 @@ def _extract_json_str(raw: str) -> str:
     return text
 
 
+def _remove_trailing_commas(text: str) -> str:
+    return re.sub(r",(\s*[}\]])", r"\1", text)
+
+
+def _recover_truncated_items_json(cleaned: str) -> Optional[Dict[str, Any]]:
+    """
+    Recovers complete `{...}` item objects from a truncated detection JSON
+    (e.g. busy breakfast plate cut off at max_tokens mid-item).
+    """
+    decoder = json.JSONDecoder()
+    plate_match = re.search(r'"plate_name"\s*:\s*"([^"]+)"', cleaned)
+    plate_name = plate_match.group(1).strip() if plate_match else None
+
+    arr_match = re.search(r'"(?:detected_items|items|foods|detectedFoods)"\s*:\s*\[', cleaned)
+    if not arr_match:
+        return None
+
+    recovered_items: List[Dict[str, Any]] = []
+    idx = arr_match.end()
+    while idx < len(cleaned):
+        ch = cleaned[idx]
+        if ch in " \t\r\n,":
+            idx += 1
+            continue
+        if ch == "]":
+            break
+        if ch == "{":
+            try:
+                obj, end_idx = decoder.raw_decode(cleaned, idx)
+                if isinstance(obj, dict) and (obj.get("food_name") or obj.get("name") or obj.get("foodName")):
+                    recovered_items.append(obj)
+                idx = end_idx
+                continue
+            except json.JSONDecodeError:
+                break
+        idx += 1
+
+    if not recovered_items:
+        return None
+    out: Dict[str, Any] = {"detected_items": recovered_items}
+    if plate_name:
+        out["plate_name"] = plate_name
+    return out
+
+
+def _coerce_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        m = re.search(r"-?\d+(?:[.,]\d+)?", val)
+        if m:
+            try:
+                return float(m.group(0).replace(",", "."))
+            except ValueError:
+                return default
+    return default
+
+
+def _first_defined(d: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in d and d[key] is not None:
+            return d[key]
+    return None
+
+
+def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize noisy Vision LLM JSON before strict Pydantic validation."""
+    raw_items: Any = None
+    for key in ("detected_items", "items", "foods", "detectedFoods"):
+        if isinstance(parsed.get(key), list):
+            raw_items = parsed[key]
+            break
+
+    normalized_items: List[Dict[str, Any]] = []
+    for raw in (raw_items or []):
+        if not isinstance(raw, dict):
+            continue
+        food_name = str(raw.get("food_name") or raw.get("foodName") or raw.get("name") or "").strip()
+        if not food_name:
+            continue
+
+        grams = _coerce_float(_first_defined(raw, "estimated_grams", "portionGrams", "grams"), 100.0)
+        grams = max(1.0, float(grams if grams is not None else 100.0))
+
+        conf = _coerce_float(_first_defined(raw, "confidence", "confidenceScore"), 0.85)
+        conf_val = float(conf if conf is not None else 0.85)
+        if conf_val > 1.0:
+            conf_val = conf_val / 100.0
+        conf_val = min(1.0, max(0.0, conf_val))
+
+        raw_allergens = raw.get("allergens")
+        allergens: Optional[List[str]] = None
+        if isinstance(raw_allergens, list):
+            allergens = [str(a).strip() for a in raw_allergens if str(a).strip()]
+        elif isinstance(raw_allergens, str) and raw_allergens.strip():
+            allergens = [a.strip() for a in raw_allergens.split(",") if a.strip()]
+
+        raw_ings = raw.get("ingredients")
+        ingredients: Optional[List[Dict[str, Any]]] = None
+        if isinstance(raw_ings, list):
+            ing_list: List[Dict[str, Any]] = []
+            for ing in raw_ings:
+                if isinstance(ing, str) and ing.strip():
+                    ing_list.append({"name": ing.strip(), "grams": 0.0})
+                elif isinstance(ing, dict):
+                    ing_name = str(ing.get("name") or ing.get("label") or "").strip()
+                    if ing_name:
+                        raw_ing_g = _coerce_float(_first_defined(ing, "grams", "estimated_grams"), 0.0)
+                        ing_g = max(0.0, float(raw_ing_g if raw_ing_g is not None else 0.0))
+                        ing_kcal = _coerce_float(_first_defined(ing, "calories", "estimated_calories"), None)
+                        ing_list.append(
+                            {"name": ing_name, "grams": ing_g, "calories": ing_kcal}
+                        )
+            ingredients = ing_list
+
+        normalized_items.append({
+            "food_name": food_name,
+            "estimated_grams": grams,
+            "confidence": conf_val,
+            "estimated_calories": _coerce_float(_first_defined(raw, "estimated_calories", "calories")),
+            "estimated_protein": _coerce_float(_first_defined(raw, "estimated_protein", "protein")),
+            "estimated_carbs": _coerce_float(_first_defined(raw, "estimated_carbs", "carbs")),
+            "estimated_fat": _coerce_float(_first_defined(raw, "estimated_fat", "fat")),
+            "estimated_fiber": _coerce_float(_first_defined(raw, "estimated_fiber", "fiber")),
+            "allergens": allergens,
+            "from_package_label": bool(raw.get("from_package_label", False)),
+            "ingredients": ingredients,
+        })
+
+    out: Dict[str, Any] = {"detected_items": normalized_items}
+    plate_name = parsed.get("plate_name") or parsed.get("plateName")
+    if isinstance(plate_name, str) and plate_name.strip():
+        out["plate_name"] = plate_name.strip()
+    return out
+
+
 def _parse_detection_json(raw: str) -> Dict[str, Any]:
     """Extract the first valid JSON dict (preferring one with 'detected_items') from noisy LLM output."""
     cleaned = strip_think_tags(raw)
     cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
+    cleaned = _remove_trailing_commas(cleaned)
     decoder = json.JSONDecoder()
     fallback: Optional[Dict[str, Any]] = None
     idx = 0
@@ -113,16 +249,28 @@ def _parse_detection_json(raw: str) -> Dict[str, Any]:
         try:
             obj, end_idx = decoder.raw_decode(cleaned, pos)
             if isinstance(obj, dict):
-                if "detected_items" in obj:
-                    return obj
+                if any(k in obj for k in ("detected_items", "items", "foods", "detectedFoods")):
+                    return _coerce_detection_payload(obj)
                 if fallback is None:
                     fallback = obj
             idx = end_idx
         except json.JSONDecodeError:
             idx = pos + 1
-    if fallback is not None:
-        return fallback
-    return json.loads(_extract_json_str(raw))
+    if fallback is not None and len(fallback) > 0:
+        # Check if truncated outer dict dropped detected_items while inner items survived
+        recovered = _recover_truncated_items_json(cleaned)
+        if recovered:
+            return _coerce_detection_payload(recovered)
+        return _coerce_detection_payload(fallback)
+
+    recovered = _recover_truncated_items_json(cleaned)
+    if recovered:
+        return _coerce_detection_payload(recovered)
+
+    parsed_direct = json.loads(_extract_json_str(cleaned))
+    if isinstance(parsed_direct, dict):
+        return _coerce_detection_payload(parsed_direct)
+    raise ValueError("Vision output did not contain a JSON object")
 
 
 # 100 g başına referans besin tablosu (TürKomp / USDA ortalamaları)
@@ -559,14 +707,18 @@ class FoodDetectorEngine:
             return f"{items[0]['food_name']} & {items[1]['food_name']}"
         return f"{items[0]['food_name']} Tabağı"
 
-    def analyze_image(self, image_base64: str) -> Dict[str, Any]:
+    def analyze_image(self, image_base64: str, meal_type: Optional[str] = None) -> Dict[str, Any]:
         data_url = self._to_data_url(image_base64)
+        user_prompt = VISION_USER_PROMPT
+        if meal_type:
+            hint = _MEAL_TYPE_TR_HINTS.get(meal_type.strip().lower(), meal_type.strip())
+            user_prompt = f"Öğün bağlamı: {hint}.\n{VISION_USER_PROMPT}"
         messages = [
             {"role": "system", "content": VISION_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": VISION_USER_PROMPT},
+                    {"type": "text", "text": user_prompt},
                     {"type": "image_url", "image_url": {"url": data_url}},
                 ],
             },
@@ -576,6 +728,7 @@ class FoodDetectorEngine:
             model=self.model,
             temperature=0.0,
             max_tokens=2048,
+            timeout=120.0,
         )
         parsed = _parse_detection_json(raw_reply)
         tespit = _Tespit.model_validate(parsed)

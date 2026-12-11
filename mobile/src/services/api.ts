@@ -19,42 +19,119 @@ import {
   DietaryGoal,
   CalculationBasis,
   IngredientEstimate,
+  DietPlan,
+  DietPlanExchange,
+  DietPlanSlot,
+  DietPlanSlotId,
+  PlanIntensity,
+  PlanProteinLevel,
+  PlanSwapAction,
+  SystemHealthStatus,
 } from '../types';
 import { useDietStore } from '../store/useDietStore';
 import { secureStorage } from './secureStorage';
+import {
+  DIET_PLAN_SLOTS_META,
+  generateDietPlanOffline,
+  normalizePlanGoal,
+  PlanGoalInput,
+  regenerateSlotOffline,
+} from '../utils/dietPlanEngine';
 
 const DEFAULT_DEV_API_URL = 'http://localhost:8000/api/v1';
 const DEFAULT_PROD_API_URL = 'https://api.dietai.app/api/v1';
 
+function isPrivateLanHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '10.0.2.2' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  return false;
+}
+
+function extractHostname(url: string): string {
+  const match = url.match(/^https?:\/\/(?:\[([^\]]+)\]|([^/:?#]+))/i);
+  return (match?.[1] || match?.[2] || '').toLowerCase();
+}
+
 /**
- * Resolves the API Base URL and strictly enforces HTTPS in production builds (!__DEV__).
- * In development (__DEV__), local HTTP URLs (localhost / 192.168.x.x) are permitted for LAN testing.
+ * Normalizes a user-supplied or env API URL into a consistent `.../api/v1` base URL.
+ * Bare host/IP inputs like `http://192.168.1.50:8000` or `192.168.1.50:8000` become
+ * `http://192.168.1.50:8000/api/v1`.
+ */
+export function normalizeApiBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+
+  let withScheme = trimmed;
+  if (!/^https?:\/\//i.test(withScheme)) {
+    const candidateHost = withScheme.split(/[/:?#]/)[0] || '';
+    const scheme = isPrivateLanHost(candidateHost) ? 'http://' : 'https://';
+    withScheme = `${scheme}${withScheme}`;
+  }
+
+  const stripped = withScheme.replace(/\/+$/, '');
+  if (/\/api\/v1$/i.test(stripped)) {
+    return stripped;
+  }
+  if (/\/api$/i.test(stripped)) {
+    return `${stripped}/v1`;
+  }
+  if (/^https?:\/\/[^/]+$/i.test(stripped)) {
+    return `${stripped}/api/v1`;
+  }
+  return stripped;
+}
+
+/**
+ * Resolves the API Base URL. Checks persisted `customApiBaseUrl` first, then env vars.
+ * Permits `http://` private LAN hosts (`localhost`, `127.0.0.1`, `10.*`, `192.168.*`,
+ * `172.16-31.*`, `*.local`) even in release builds (`!__DEV__`), while enforcing HTTPS
+ * for public hosts.
  */
 export const resolveApiBaseUrl = (): string => {
   const isDevEnv = typeof __DEV__ !== 'undefined' ? __DEV__ : process.env.NODE_ENV !== 'production';
+
+  let customUrl = '';
+  try {
+    const storeCustomUrl = useDietStore.getState().customApiBaseUrl;
+    if (typeof storeCustomUrl === 'string' && storeCustomUrl.trim()) {
+      customUrl = storeCustomUrl.trim();
+    }
+  } catch {
+    // Store may not be initialized yet
+  }
+
   const rawEnvUrl = (
     process.env.EXPO_PUBLIC_API_URL ||
     process.env.EXPO_PUBLIC_API_BASE_URL ||
     ''
   ).trim();
 
-  if (!rawEnvUrl) {
+  const rawCandidate = customUrl || rawEnvUrl;
+  if (!rawCandidate) {
     return isDevEnv ? DEFAULT_DEV_API_URL : DEFAULT_PROD_API_URL;
   }
 
-  // Strip trailing slash for consistent endpoint concatenation
-  const normalizedUrl = rawEnvUrl.replace(/\/+$/, '');
+  const normalizedUrl = normalizeApiBaseUrl(rawCandidate);
+  if (!normalizedUrl) {
+    return isDevEnv ? DEFAULT_DEV_API_URL : DEFAULT_PROD_API_URL;
+  }
 
-  if (!isDevEnv) {
-    const isInsecureHttp = normalizedUrl.startsWith('http://');
-    const isLoopback =
-      normalizedUrl.includes('localhost') ||
-      normalizedUrl.includes('127.0.0.1') ||
-      normalizedUrl.includes('10.0.2.2');
-
-    if (isInsecureHttp || isLoopback) {
+  if (!isDevEnv && normalizedUrl.startsWith('http://')) {
+    const hostname = extractHostname(normalizedUrl);
+    if (!isPrivateLanHost(hostname)) {
       console.warn(
-        '[Security] Insecure HTTP or loopback API URL detected in production build. Enforcing secure production URL.'
+        '[Security] Insecure HTTP public API URL detected in production build. Enforcing secure production URL.'
       );
       return DEFAULT_PROD_API_URL;
     }
@@ -144,17 +221,99 @@ async function fetchWithTimeout(
 
 let refreshPromise: Promise<boolean> | null = null;
 let activeChatSessionId: string | null = null;
+let activeChatXhr: XMLHttpRequest | null = null;
+
+function bumpStoreAuthRevision(): void {
+  try {
+    useDietStore.getState().bumpAuthRevision();
+  } catch {
+    // Store may not be ready yet
+  }
+}
+
+export function abortActiveChatStream(): void {
+  if (activeChatXhr) {
+    const xhr = activeChatXhr;
+    activeChatXhr = null;
+    try {
+      xhr.abort();
+    } catch {
+      // Ignore abort errors
+    }
+  }
+}
+
+function mapRawErrorToTurkish(rawDetail: string | null, status: number, fallback: string): string {
+  const clean = (rawDetail || '').trim();
+  const upper = clean.toUpperCase();
+  if (upper.includes('NO_MODEL_LOADED')) {
+    return 'Yerel AI sunucusunda (LM Studio / Ollama) yüklü model bulunamadı. Lütfen bir model yükleyip tekrar deneyin.';
+  }
+  if (status === 401) {
+    return clean || 'Oturum süresi doldu. Lütfen Profil sekmesinden tekrar giriş yapın.';
+  }
+  if (clean) {
+    return clean;
+  }
+  if (status === 503) {
+    return 'AI servisine şu anda ulaşılamıyor. Sunucu ve yerel model durumunu kontrol edin.';
+  }
+  if (status === 504) {
+    return 'AI servisi zaman aşımına uğradı. Model yanıtı beklenenden uzun sürdü, lütfen tekrar deneyin.';
+  }
+  return fallback;
+}
+
+function parseErrorDetailFromText(rawText: string, status: number, fallback: string): string {
+  let detail: string | null = null;
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (typeof parsed?.detail === 'string') {
+        detail = parsed.detail;
+      } else if (Array.isArray(parsed?.detail)) {
+        detail = parsed.detail
+          .map((item: any) => (typeof item === 'string' ? item : item?.msg))
+          .filter(Boolean)
+          .join(', ');
+      } else if (typeof parsed?.error === 'string') {
+        detail = parsed.error;
+      } else if (typeof parsed?.message === 'string') {
+        detail = parsed.message;
+      }
+    } catch {
+      const trimmed = rawText.trim();
+      if (trimmed && trimmed.length <= 280 && !trimmed.startsWith('<')) {
+        detail = trimmed;
+      }
+    }
+  }
+  return mapRawErrorToTurkish(detail, status, fallback);
+}
+
+async function parseErrorDetailFromResponse(res: Response, fallback: string): Promise<string> {
+  try {
+    const text = await res.text();
+    return parseErrorDetailFromText(text, res.status, fallback);
+  } catch {
+    return mapRawErrorToTurkish(null, res.status, fallback);
+  }
+}
 
 /**
  * Rotates the access token using the hardware-stored refresh token.
- * Deduplicates concurrent callers and preserves session on transient network errors.
+ * Deduplicates concurrent callers synchronously before any await.
  */
-async function tryRefreshSession(): Promise<boolean> {
+function tryRefreshSession(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
-  const refreshToken = await secureStorage.getRefreshToken();
-  if (!refreshToken) return false;
   refreshPromise = (async () => {
     try {
+      const refreshToken = await secureStorage.getRefreshToken();
+      if (!refreshToken) {
+        await secureStorage.clearAuthToken();
+        bumpStoreAuthRevision();
+        return false;
+      }
       const baseUrl = resolveApiBaseUrl();
       const res = await fetchWithTimeout(
         `${baseUrl}/auth/refresh`,
@@ -172,14 +331,16 @@ async function tryRefreshSession(): Promise<boolean> {
           if (data.refresh_token) {
             await secureStorage.setRefreshToken(data.refresh_token);
           }
+          bumpStoreAuthRevision();
           return true;
         }
       }
-      if (res.status === 401 || res.status === 403) {
-        await secureStorage.clearAuthToken();
-      }
+      await secureStorage.clearAuthToken();
+      bumpStoreAuthRevision();
       return false;
     } catch {
+      await secureStorage.clearAuthToken();
+      bumpStoreAuthRevision();
       return false;
     } finally {
       refreshPromise = null;
@@ -330,6 +491,145 @@ function normalizeSuggestedMeal(raw: unknown): SuggestedMealAction | undefined {
   };
 }
 
+const VALID_SLOT_IDS: readonly DietPlanSlotId[] = [
+  'breakfast',
+  'snack1',
+  'lunch',
+  'snack2',
+  'dinner',
+  'snack3',
+];
+
+function isValidDietPlanSlotId(value: unknown): value is DietPlanSlotId {
+  return typeof value === 'string' && VALID_SLOT_IDS.includes(value as DietPlanSlotId);
+}
+
+function normalizePlanSwap(raw: unknown): PlanSwapAction | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const rec = raw as Record<string, unknown>;
+  const rawSlotId = rec.slotId ?? rec.slot_id;
+  if (!isValidDietPlanSlotId(rawSlotId)) return undefined;
+  const rawInstructions = Array.isArray(rec.instructions) ? rec.instructions : [];
+  const instructions = rawInstructions
+    .map((line) => String(line ?? '').trim())
+    .filter((line) => line.length > 0);
+  if (instructions.length === 0) return undefined;
+  const reason =
+    typeof rec.reason === 'string' && rec.reason.trim().length > 0
+      ? rec.reason.trim()
+      : undefined;
+  return {
+    slotId: rawSlotId,
+    instructions,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function mapBackendExchangeToClient(raw: any): DietPlanExchange {
+  return {
+    foodId: String(raw?.food_id ?? raw?.foodId ?? ''),
+    label: String(raw?.label ?? raw?.food_id ?? raw?.foodId ?? 'Besin'),
+    portions: Number(raw?.portions ?? 0) || 0,
+  };
+}
+
+function mapBackendSlotToClient(raw: any, fallbackIndex = 0): DietPlanSlot {
+  const fallbackMeta = DIET_PLAN_SLOTS_META[fallbackIndex] ?? DIET_PLAN_SLOTS_META[0];
+  const rawSlotId = raw?.slot_id ?? raw?.slotId;
+  const slotId: DietPlanSlotId = isValidDietPlanSlotId(rawSlotId)
+    ? rawSlotId
+    : fallbackMeta.slotId;
+  const meta = DIET_PLAN_SLOTS_META.find((m) => m.slotId === slotId) ?? fallbackMeta;
+
+  const rawExchanges = Array.isArray(raw?.exchanges) ? raw.exchanges : [];
+  const rawInstructions = Array.isArray(raw?.instructions) ? raw.instructions : [];
+
+  return {
+    slotId,
+    label: typeof raw?.label === 'string' && raw.label.trim() ? raw.label.trim() : meta.label,
+    time: typeof raw?.time === 'string' && raw.time.trim() ? raw.time.trim() : meta.time,
+    targetKcal: Math.round(Number(raw?.target_kcal ?? raw?.targetKcal ?? 0) || 0),
+    proteinG: Math.round((Number(raw?.protein_g ?? raw?.proteinG ?? 0) || 0) * 10) / 10,
+    carbsG: Math.round((Number(raw?.carbs_g ?? raw?.carbsG ?? 0) || 0) * 10) / 10,
+    fatG: Math.round((Number(raw?.fat_g ?? raw?.fatG ?? 0) || 0) * 10) / 10,
+    exchanges: rawExchanges.map(mapBackendExchangeToClient),
+    instructions: rawInstructions
+      .map((line: unknown) => String(line ?? '').trim())
+      .filter((line: string) => line.length > 0),
+  };
+}
+
+function normalizePlanIntensity(value: unknown): PlanIntensity | undefined {
+  if (value === 'light' || value === 'moderate' || value === 'aggressive') {
+    return value;
+  }
+  return undefined;
+}
+
+function normalizePlanProteinLevel(value: unknown): PlanProteinLevel | undefined {
+  if (value === 'standard' || value === 'high' || value === 'extra_high') {
+    return value;
+  }
+  return undefined;
+}
+
+function mapBackendDietPlanToClient(raw: any): DietPlan {
+  const rawSlots = Array.isArray(raw?.slots) ? raw.slots : [];
+  const mappedSlots = rawSlots.map((slot: any, idx: number) => mapBackendSlotToClient(slot, idx));
+  const intensity = normalizePlanIntensity(raw?.intensity);
+  const proteinLevel = normalizePlanProteinLevel(raw?.protein_level ?? raw?.proteinLevel);
+
+  return {
+    id: String(raw?.id ?? `plan-${Date.now()}`),
+    createdAt: String(raw?.created_at ?? raw?.createdAt ?? new Date().toISOString()),
+    title: String(raw?.title ?? 'Günlük Klinik Diyet Planı'),
+    targetKcal: Math.round(Number(raw?.target_kcal ?? raw?.targetKcal ?? 2000) || 2000),
+    presetKcal: Math.round(Number(raw?.preset_kcal ?? raw?.presetKcal ?? raw?.target_kcal ?? 2000) || 2000),
+    summary: String(raw?.summary ?? ''),
+    tips: Array.isArray(raw?.tips)
+      ? raw.tips.map((t: unknown) => String(t ?? '').trim()).filter(Boolean)
+      : [],
+    styleNote: raw?.style_note ?? raw?.styleNote ?? null,
+    ...(intensity ? { intensity } : {}),
+    ...(proteinLevel ? { proteinLevel } : {}),
+    slots: mappedSlots,
+    aiAvailable: Boolean(raw?.ai_available ?? raw?.aiAvailable ?? false),
+    model: String(raw?.model ?? 'unknown'),
+  };
+}
+
+function mapClientDietPlanToBackend(plan: DietPlan) {
+  return {
+    id: plan.id,
+    created_at: plan.createdAt,
+    title: plan.title,
+    target_kcal: plan.targetKcal,
+    preset_kcal: plan.presetKcal,
+    summary: plan.summary,
+    tips: plan.tips,
+    style_note: plan.styleNote ?? null,
+    ...(plan.intensity ? { intensity: plan.intensity } : {}),
+    ...(plan.proteinLevel ? { protein_level: plan.proteinLevel } : {}),
+    slots: plan.slots.map((slot) => ({
+      slot_id: slot.slotId,
+      label: slot.label,
+      time: slot.time,
+      target_kcal: slot.targetKcal,
+      protein_g: slot.proteinG,
+      carbs_g: slot.carbsG,
+      fat_g: slot.fatG,
+      exchanges: slot.exchanges.map((ex) => ({
+        food_id: ex.foodId,
+        label: ex.label,
+        portions: ex.portions,
+      })),
+      instructions: slot.instructions,
+    })),
+    ai_available: plan.aiAvailable,
+    model: plan.model,
+  };
+}
+
 export function mapBackendProfileToUserProfile(
   profile: BackendProfile,
   fallbackName?: string
@@ -420,10 +720,168 @@ export const apiService = {
     if (refreshToken) {
       await secureStorage.setRefreshToken(refreshToken);
     }
+    bumpStoreAuthRevision();
   },
 
   async clearSessionTokens(): Promise<void> {
+    activeChatSessionId = null;
     await secureStorage.clearAuthToken();
+    bumpStoreAuthRevision();
+  },
+
+  async logout(): Promise<void> {
+    abortActiveChatStream();
+    activeChatSessionId = null;
+    await secureStorage.clearAuthToken();
+    bumpStoreAuthRevision();
+  },
+
+  resetChatSession(): void {
+    activeChatSessionId = null;
+  },
+
+  abortActiveChatStream(): void {
+    abortActiveChatStream();
+  },
+
+  /**
+   * Probes `GET /health` with a 6s timeout and measures RTT latency.
+   * Returns rich backend + AI service + local LLM model diagnostics.
+   */
+  async checkSystemHealth(overrideBaseUrl?: string): Promise<SystemHealthStatus> {
+    const targetUrl =
+      overrideBaseUrl && overrideBaseUrl.trim()
+        ? normalizeApiBaseUrl(overrideBaseUrl)
+        : resolveApiBaseUrl();
+    const checkedAt = new Date().toISOString();
+    const startedAt = Date.now();
+
+    if (!targetUrl) {
+      return {
+        reachable: false,
+        checkedAt,
+        latencyMs: 0,
+        aiServiceReachable: false,
+        llmServerReachable: false,
+        hasLoadedModel: false,
+        loadedModels: [],
+        activeChatModel: null,
+        activeVisionModel: null,
+        baseApiUrl: null,
+        chatStore: null,
+        aiMockFallback: false,
+        errorMessage: 'Geçerli bir sunucu adresi bulunamadı.',
+      };
+    }
+
+    try {
+      const res = await fetchWithTimeout(
+        `${targetUrl}/health`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        },
+        6000
+      );
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+
+      if (!res.ok) {
+        return {
+          reachable: false,
+          checkedAt,
+          latencyMs,
+          aiServiceReachable: false,
+          llmServerReachable: false,
+          hasLoadedModel: false,
+          loadedModels: [],
+          activeChatModel: null,
+          activeVisionModel: null,
+          baseApiUrl: targetUrl,
+          chatStore: null,
+          aiMockFallback: false,
+          errorMessage: parseErrorDetailFromText(
+            rawText,
+            res.status,
+            `Sunucu HTTP ${res.status} yanıtı döndürdü.`
+          ),
+        };
+      }
+
+      const rawModels = Array.isArray(data?.loaded_models)
+        ? data.loaded_models
+        : Array.isArray(data?.loadedModels)
+        ? data.loadedModels
+        : [];
+      const loadedModels = rawModels.map((m: unknown) => String(m)).filter(Boolean);
+      const hasLoadedModel =
+        typeof data?.has_loaded_model === 'boolean'
+          ? data.has_loaded_model
+          : typeof data?.hasLoadedModel === 'boolean'
+          ? data.hasLoadedModel
+          : loadedModels.length > 0;
+
+      const activeChatModel =
+        typeof data?.active_chat_model === 'string' && data.active_chat_model.trim()
+          ? data.active_chat_model.trim()
+          : typeof data?.activeChatModel === 'string' && data.activeChatModel.trim()
+          ? data.activeChatModel.trim()
+          : null;
+      const activeVisionModel =
+        typeof data?.active_vision_model === 'string' && data.active_vision_model.trim()
+          ? data.active_vision_model.trim()
+          : typeof data?.activeVisionModel === 'string' && data.activeVisionModel.trim()
+          ? data.activeVisionModel.trim()
+          : null;
+
+      return {
+        reachable: true,
+        checkedAt,
+        latencyMs,
+        aiServiceReachable: Boolean(data?.ai_service_reachable ?? data?.aiServiceReachable),
+        llmServerReachable: Boolean(data?.llm_server_reachable ?? data?.llmServerReachable),
+        hasLoadedModel,
+        loadedModels,
+        activeChatModel,
+        activeVisionModel,
+        baseApiUrl:
+          typeof data?.base_api_url === 'string' && data.base_api_url.trim()
+            ? data.base_api_url.trim()
+            : targetUrl,
+        chatStore:
+          typeof data?.chat_store === 'string' && data.chat_store.trim()
+            ? data.chat_store.trim()
+            : null,
+        aiMockFallback: Boolean(data?.ai_mock_fallback ?? data?.aiMockFallback),
+        errorMessage: null,
+      };
+    } catch (err: any) {
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const isAbort = err?.name === 'AbortError';
+      return {
+        reachable: false,
+        checkedAt,
+        latencyMs,
+        aiServiceReachable: false,
+        llmServerReachable: false,
+        hasLoadedModel: false,
+        loadedModels: [],
+        activeChatModel: null,
+        activeVisionModel: null,
+        baseApiUrl: targetUrl,
+        chatStore: null,
+        aiMockFallback: false,
+        errorMessage: isAbort
+          ? 'Sunucu yanıt vermedi (6 sn zaman aşımı).'
+          : 'Sunucuya ulaşılamadı. IP adresini ve ağ bağlantınızı kontrol edin.',
+      };
+    }
   },
 
   /** Analyzes a food image through the official backend pipeline. */
@@ -447,16 +905,21 @@ export const apiService = {
           method: 'POST',
           body: JSON.stringify({ image_base64: cleanBase64 }),
         },
-        90000
+        150000
       );
 
       if (!response.ok) {
-        throw new Error(`Server returned HTTP ${response.status}`);
+        const message = await parseErrorDetailFromResponse(
+          response,
+          `Görsel analizi başarısız oldu (HTTP ${response.status}).`
+        );
+        throw new Error(message);
       }
       const data = await response.json();
       const detectedFoods = Array.isArray(data?.detectedFoods)
         ? data.detectedFoods.map((item: any) => ({
             ...item,
+            nutritionSource: item?.nutritionSource ?? item?.nutrition_source ?? undefined,
             ingredients: normalizeIngredients(item?.ingredients),
           }))
         : [];
@@ -465,8 +928,14 @@ export const apiService = {
         plateName: data?.plateName ?? data?.plate_name ?? null,
         detectedFoods,
       };
-    } catch (err) {
+    } catch (err: any) {
       console.warn('[analyzeFoodImage] Live API failed:', err);
+      if (err?.name === 'AbortError') {
+        throw new Error('Görsel analizi zaman aşımına uğradı. Lütfen tekrar deneyin.');
+      }
+      if (err instanceof Error && err.message && !/^Network request failed$/i.test(err.message)) {
+        throw err;
+      }
       throw new Error('AI tabağınıza şu anda ulaşamadı. Bağlantınızı kontrol edip tekrar deneyin.');
     }
   },
@@ -494,11 +963,13 @@ export const apiService = {
           safety_flag_triggered: true,
         };
       }
+      const mockReply = generateContextualMockDietitianResponse(messageText, context);
       return {
         id: `msg-${Date.now()}`,
         sender: 'assistant',
-        content: generateContextualMockDietitianReply(messageText, context),
+        content: mockReply.content,
         timestamp: new Date().toISOString(),
+        ...(mockReply.planSwap ? { planSwap: mockReply.planSwap } : {}),
       };
     }
 
@@ -514,14 +985,18 @@ export const apiService = {
             ...(activeChatSessionId ? { session_id: activeChatSessionId } : {}),
           }),
         },
-        120000
+        150000
       );
 
       if (!response.ok) {
-        throw new Error(`Chat API error: ${response.status}`);
+        const message = await parseErrorDetailFromResponse(
+          response,
+          `Sohbet servisi hata döndürdü (HTTP ${response.status}).`
+        );
+        throw new Error(message);
       }
-      const data: ChatMessage & { session_id?: string } = await response.json();
-      if (data.session_id) activeChatSessionId = data.session_id;
+      const data: any = await response.json();
+      if (data.session_id) activeChatSessionId = String(data.session_id);
       const isWarning = Boolean(
         data.isMedicalWarning || data.safety_flag_triggered || medicalTriggered
       );
@@ -529,17 +1004,25 @@ export const apiService = {
         ...data,
         isMedicalWarning: isWarning,
         safety_flag_triggered: isWarning,
+        suggestedMeal: normalizeSuggestedMeal(data.suggestedMeal ?? data.suggested_meal),
+        planSwap: normalizePlanSwap(data.planSwap ?? data.plan_swap),
       };
-    } catch (err) {
+    } catch (err: any) {
       console.warn('[sendChatMessage] Live API failed:', err);
-      throw err;
+      if (err?.name === 'AbortError') {
+        throw new Error('Diyetisyen yanıtı zaman aşımına uğradı. Lütfen tekrar deneyin.');
+      }
+      if (err instanceof Error && err.message && !/^Network request failed$/i.test(err.message)) {
+        throw err;
+      }
+      throw new Error('Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.');
     }
   },
 
   /**
    * Streams assistant tokens live from POST /chat/stream via XMLHttpRequest SSE parsing
    * (native on React Native iOS/Android Hermes). Automatically falls back to /chat/message
-   * if the server does not expose /chat/stream.
+   * ONLY on HTTP 404 or 405 (missing stream endpoint).
    */
   async streamChatMessage(
     messageText: string,
@@ -558,11 +1041,20 @@ export const apiService = {
 
     const runXhrStream = async (allowRetry: boolean): Promise<ChatMessage> => {
       const headers = await buildRequestHeaders();
+      headers.Accept = 'text/event-stream';
       return new Promise<ChatMessage>((resolve, reject) => {
+        abortActiveChatStream();
         const xhr = new XMLHttpRequest();
+        activeChatXhr = xhr;
         xhr.open('POST', `${baseUrl}/chat/stream`, true);
-        xhr.timeout = 120000;
+        xhr.timeout = 150000;
         Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+        const clearXhrRef = () => {
+          if (activeChatXhr === xhr) {
+            activeChatXhr = null;
+          }
+        };
 
         let seenLength = 0;
         let sseBuffer = '';
@@ -570,6 +1062,7 @@ export const apiService = {
         let finalId = `assistant-${Date.now()}`;
         let finalWarning = medicalTriggered;
         let finalSuggestedMeal: SuggestedMealAction | undefined;
+        let finalPlanSwap: PlanSwapAction | undefined;
         let streamError: string | null = null;
 
         const processChunk = (rawChunk: string) => {
@@ -602,6 +1095,10 @@ export const apiService = {
                 if (parsedMeal) {
                   finalSuggestedMeal = parsedMeal;
                 }
+                const parsedSwap = normalizePlanSwap(evt.planSwap ?? evt.plan_swap);
+                if (parsedSwap) {
+                  finalPlanSwap = parsedSwap;
+                }
               }
             } catch {
               // ignore partial JSON line
@@ -619,6 +1116,7 @@ export const apiService = {
         };
 
         xhr.onload = () => {
+          clearXhrRef();
           const nextText = xhr.responseText || '';
           if (nextText.length > seenLength) {
             processChunk(nextText.slice(seenLength));
@@ -633,14 +1131,26 @@ export const apiService = {
                 if (refreshed) {
                   runXhrStream(false).then(resolve).catch(reject);
                 } else {
-                  reject(new Error('Chat stream error: HTTP 401'));
+                  reject(
+                    new Error(
+                      parseErrorDetailFromText(
+                        nextText,
+                        401,
+                        'Oturum süresi doldu. Lütfen Profil sekmesinden tekrar giriş yapın.'
+                      )
+                    )
+                  );
                 }
               })
-              .catch(() => reject(new Error('Chat stream error: HTTP 401')));
+              .catch(() =>
+                reject(
+                  new Error('Oturum süresi doldu. Lütfen Profil sekmesinden tekrar giriş yapın.')
+                )
+              );
             return;
           }
 
-          if (xhr.status === 404) {
+          if (xhr.status === 404 || xhr.status === 405) {
             this.sendChatMessage(messageText, context)
               .then((res) => {
                 onDelta(res.content);
@@ -659,14 +1169,47 @@ export const apiService = {
               isMedicalWarning: finalWarning,
               safety_flag_triggered: finalWarning,
               suggestedMeal: finalSuggestedMeal,
+              planSwap: finalPlanSwap,
             });
+          } else if (streamError) {
+            reject(
+              new Error(
+                mapRawErrorToTurkish(
+                  streamError,
+                  xhr.status || 503,
+                  'Yapay zekâ akışı sırasında bir hata oluştu.'
+                )
+              )
+            );
           } else {
-            reject(new Error(streamError || `Chat stream error: HTTP ${xhr.status}`));
+            reject(
+              new Error(
+                parseErrorDetailFromText(
+                  nextText,
+                  xhr.status,
+                  `Sohbet akışı başarısız oldu (HTTP ${xhr.status}).`
+                )
+              )
+            );
           }
         };
 
-        xhr.onerror = () => reject(new Error('Network error during chat stream'));
-        xhr.ontimeout = () => reject(new Error('Chat stream timed out'));
+        xhr.onerror = () => {
+          clearXhrRef();
+          reject(
+            new Error('Sunucuya bağlanılamadı. Ağ bağlantınızı ve sunucu adresini kontrol edin.')
+          );
+        };
+        xhr.ontimeout = () => {
+          clearXhrRef();
+          reject(new Error('Diyetisyen yanıtı zaman aşımına uğradı. Lütfen tekrar deneyin.'));
+        };
+        xhr.onabort = () => {
+          clearXhrRef();
+          const abortErr = new Error('STREAM_ABORTED');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
 
         xhr.send(
           JSON.stringify({
@@ -735,12 +1278,10 @@ export const apiService = {
     if (!isMockEnabled()) {
       try {
         const baseUrl = resolveApiBaseUrl();
-        const headers = await buildRequestHeaders();
-        const response = await fetchWithTimeout(
+        const response = await authorizedFetch(
           `${baseUrl}/nutrition/calculate-bmr`,
           {
             method: 'POST',
-            headers,
             body: JSON.stringify(payload),
           },
           6000
@@ -804,6 +1345,15 @@ export const apiService = {
     if (data?.refresh_token) {
       await secureStorage.setRefreshToken(data.refresh_token);
     }
+    bumpStoreAuthRevision();
+    try {
+      const store = useDietStore.getState();
+      if (!store.activeDietPlan) {
+        store.syncActiveDietPlan().catch(() => {});
+      }
+    } catch {
+      // Ignore if store not ready
+    }
     return data as AuthTokenResponse;
   },
 
@@ -839,6 +1389,15 @@ export const apiService = {
     }
     if (data?.refresh_token) {
       await secureStorage.setRefreshToken(data.refresh_token);
+    }
+    bumpStoreAuthRevision();
+    try {
+      const store = useDietStore.getState();
+      if (!store.activeDietPlan) {
+        store.syncActiveDietPlan().catch(() => {});
+      }
+    } catch {
+      // Ignore if store not ready
     }
     return data as AuthTokenResponse;
   },
@@ -933,6 +1492,7 @@ export const apiService = {
       isMedicalWarning: Boolean(m.isMedicalWarning || m.safety_flag_triggered),
       safety_flag_triggered: Boolean(m.safety_flag_triggered || m.isMedicalWarning),
       suggestedMeal: normalizeSuggestedMeal(m.suggestedMeal ?? m.suggested_meal),
+      planSwap: normalizePlanSwap(m.planSwap ?? m.plan_swap),
     }));
 
     return {
@@ -945,6 +1505,7 @@ export const apiService = {
    * Clears chat history in MongoDB (`DELETE /chat/history`).
    */
   async clearChatHistory(sessionId?: string): Promise<{ deleted_turns: number }> {
+    activeChatSessionId = null;
     if (isMockEnabled()) {
       return { deleted_turns: 0 };
     }
@@ -1105,6 +1666,200 @@ export const apiService = {
       return res.ok;
     } catch {
       return false;
+    }
+  },
+
+  /**
+   * Generates a 6-slot daily clinical diet plan (`POST /diet-plan/generate`).
+   * Falls back seamlessly to the local offline exchange engine if mock mode is on or backend fails.
+   */
+  async generateDietPlan(opts?: {
+    targetKcal?: number;
+    styleNote?: string;
+    intensity?: PlanIntensity;
+    proteinLevel?: PlanProteinLevel;
+    goal?: PlanGoalInput;
+    gender?: 'male' | 'female';
+    age?: number;
+    clinicalRisks?: Record<string, boolean>;
+  }): Promise<DietPlan> {
+    if (isMockEnabled()) {
+      await new Promise((r) => setTimeout(r, 350));
+      return generateDietPlanOffline(opts);
+    }
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const payload: Record<string, unknown> = {};
+      if (typeof opts?.targetKcal === 'number' && Number.isFinite(opts.targetKcal) && opts.targetKcal > 0) {
+        payload.target_kcal = opts.targetKcal;
+      }
+      if (opts?.styleNote && opts.styleNote.trim()) {
+        payload.style_note = opts.styleNote.trim().slice(0, 200);
+      }
+      if (opts?.intensity) {
+        payload.intensity = opts.intensity;
+      }
+      if (opts?.proteinLevel) {
+        payload.protein_level = opts.proteinLevel;
+      }
+      if (opts?.goal) {
+        payload.goal = normalizePlanGoal(opts.goal);
+      }
+      if (opts?.gender) {
+        payload.gender = opts.gender;
+      }
+      if (typeof opts?.age === 'number' && Number.isFinite(opts.age) && opts.age > 0) {
+        payload.age = Math.round(opts.age);
+      }
+      if (opts?.clinicalRisks) {
+        payload.clinical_risks = opts.clinicalRisks;
+      }
+
+      const res = await authorizedFetch(
+        `${baseUrl}/diet-plan/generate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        110000
+      );
+
+      if (!res.ok) {
+        throw new Error(`Diet plan generate error: HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const mapped = mapBackendDietPlanToClient(data);
+      if (mapped.slots.length > 0) {
+        return {
+          ...mapped,
+          intensity: mapped.intensity ?? opts?.intensity ?? 'moderate',
+          proteinLevel: mapped.proteinLevel ?? opts?.proteinLevel ?? 'standard',
+        };
+      }
+      return generateDietPlanOffline(opts);
+    } catch (err) {
+      console.warn('[generateDietPlan] Live API failed, falling back to offline engine:', err);
+      return generateDietPlanOffline(opts);
+    }
+  },
+
+  /**
+   * Fetches the authenticated user's persisted active diet plan (`GET /diet-plan/active`).
+   * Returns `null` when unauthenticated, in mock mode, on 404, or on network error.
+   */
+  async getActiveDietPlan(): Promise<DietPlan | null> {
+    if (isMockEnabled()) return null;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(`${baseUrl}/diet-plan/active`, { method: 'GET' }, 8000);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const mapped = mapBackendDietPlanToClient(data);
+      return mapped.slots.length > 0 ? mapped : null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Regenerates equal-value Turkish instructions for a single slot (`POST /diet-plan/regenerate-slot`).
+   * Falls back to `regenerateSlotOffline` when mock mode is enabled or backend fails.
+   */
+  async regenerateDietPlanSlot(
+    plan: DietPlan,
+    slotId: DietPlanSlotId,
+    styleNote?: string
+  ): Promise<DietPlanSlot> {
+    const existingSlot = plan.slots.find((s) => s.slotId === slotId) ?? plan.slots[0];
+
+    if (isMockEnabled()) {
+      await new Promise((r) => setTimeout(r, 300));
+      return regenerateSlotOffline(existingSlot, styleNote);
+    }
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(
+        `${baseUrl}/diet-plan/regenerate-slot`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            plan: mapClientDietPlanToBackend(plan),
+            slot_id: slotId,
+            ...(styleNote && styleNote.trim() ? { style_note: styleNote.trim().slice(0, 200) } : {}),
+          }),
+        },
+        75000
+      );
+
+      if (!res.ok) {
+        throw new Error(`Regenerate slot error: HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const idx = Math.max(
+        0,
+        DIET_PLAN_SLOTS_META.findIndex((m) => m.slotId === slotId)
+      );
+      const mapped = mapBackendSlotToClient(data, idx);
+      if (mapped.instructions.length > 0) {
+        return mapped;
+      }
+      return regenerateSlotOffline(existingSlot, styleNote);
+    } catch (err) {
+      console.warn('[regenerateDietPlanSlot] Live API failed, falling back to offline engine:', err);
+      return regenerateSlotOffline(existingSlot, styleNote);
+    }
+  },
+
+  /**
+   * Applies an explicit instruction swap to a single slot (`PATCH /diet-plan/slot`),
+   * preserving exchanges and macro targets on the user's active persisted diet plan.
+   */
+  async patchDietPlanSlot(
+    slotId: DietPlanSlotId,
+    instructions: string[],
+    planId?: string
+  ): Promise<DietPlanSlot | null> {
+    const cleanInstructions = instructions
+      .map((line) => String(line ?? '').trim())
+      .filter((line) => line.length > 0);
+    if (cleanInstructions.length === 0 || isMockEnabled()) {
+      return null;
+    }
+
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(
+        `${baseUrl}/diet-plan/slot`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            slot_id: slotId,
+            instructions: cleanInstructions,
+            ...(planId ? { plan_id: planId } : {}),
+          }),
+        },
+        10000
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      const idx = Math.max(
+        0,
+        DIET_PLAN_SLOTS_META.findIndex((m) => m.slotId === slotId)
+      );
+      const mapped = mapBackendSlotToClient(data, idx);
+      return mapped.instructions.length > 0 ? mapped : null;
+    } catch {
+      return null;
     }
   },
 
@@ -1345,14 +2100,37 @@ export function computeClinicalFallback(payload: BMRCalculationRequest): BMRCalc
   };
 }
 
+function detectRequestedSlotId(query: string): DietPlanSlotId {
+  if (query.includes('kahvalt') || query.includes('sabah')) return 'breakfast';
+  if (query.includes('öğle') || query.includes('ogle')) return 'lunch';
+  if (query.includes('akşam') || query.includes('aksam')) return 'dinner';
+  if (query.includes('gece') || query.includes('ara öğün 3') || query.includes('ara ogun 3')) {
+    return 'snack3';
+  }
+  if (query.includes('kuşluk') || query.includes('ara öğün 1') || query.includes('ara ogun 1')) {
+    return 'snack1';
+  }
+  if (
+    query.includes('ikindi') ||
+    query.includes('ara öğün 2') ||
+    query.includes('ara ogun 2') ||
+    query.includes('ara öğün') ||
+    query.includes('ara ogun')
+  ) {
+    return 'snack2';
+  }
+  return 'dinner';
+}
+
 /**
  * Deterministic offline dietary assistant responder with client context awareness
+ * and real `planSwap` suggestions using `regenerateSlotOffline`.
  */
-export function generateContextualMockDietitianReply(
+export function generateContextualMockDietitianResponse(
   userPrompt: string,
   context?: UserDietContext
-): string {
-  const query = userPrompt.toLowerCase();
+): { content: string; planSwap?: PlanSwapAction } {
+  const query = userPrompt.toLocaleLowerCase('tr-TR');
 
   const remainingCals = context?.remainingCalories ?? 500;
   const targetCals = context?.targetCalories ?? 2000;
@@ -1368,14 +2146,78 @@ export function generateContextualMockDietitianReply(
       ? 'kas kazanımı'
       : 'sağlıklı kilo koruma';
 
+  const asksSwap =
+    query.includes('değiştir') ||
+    query.includes('degistir') ||
+    query.includes('alternatif');
+
+  if (asksSwap) {
+    let activePlan: DietPlan | null = null;
+    try {
+      activePlan = useDietStore.getState().activeDietPlan;
+    } catch {
+      activePlan = null;
+    }
+
+    const slotId = detectRequestedSlotId(query);
+    const basePlan =
+      activePlan ?? generateDietPlanOffline({ targetKcal: context?.targetCalories ?? 2000 });
+    const targetSlot = basePlan.slots.find((s) => s.slotId === slotId) ?? basePlan.slots[0];
+
+    if (targetSlot) {
+      const swappedSlot = regenerateSlotOffline(targetSlot, userPrompt);
+      const planSwap: PlanSwapAction = {
+        slotId: targetSlot.slotId,
+        instructions: swappedSlot.instructions,
+        reason: `Eşdeğer ${targetSlot.targetKcal} kcal ve besin değişimi dengesi korundu`,
+      };
+      const bulletLines = swappedSlot.instructions.map((line) => `• ${line}`).join('\n');
+      return {
+        content: `**${targetSlot.label}** (${targetSlot.time} • ~${targetSlot.targetKcal} kcal) için eşdeğer porsiyonlu yeni alternatifinizi hazırladım:\n\n${bulletLines}\n\nAşağıdaki **"Plana Uygula"** kartına dokunarak bu değişikliği aktif planınıza anında işleyebilirsiniz.`,
+        planSwap,
+      };
+    }
+  }
+
+  if (
+    context?.activePlan &&
+    (query.includes('plan') || query.includes('uydum') || query.includes('değerlendir'))
+  ) {
+    const plan = context.activePlan;
+    const completedCount = plan.slots.filter((s) => s.done).length;
+    const totalCount = plan.slots.length;
+
+    if (query.includes('uydum') || query.includes('değerlendir')) {
+      const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+      const pendingSlots = plan.slots.filter((s) => !s.done).map((s) => `${s.label} (${s.time})`);
+      return {
+        content: `**${plan.title}** planınızda bugün **${completedCount}/${totalCount}** öğünü (%${pct}) tamamladınız.\n\n• **Tüketilen / Hedef:** ${consumedCals} / ${targetCals} kcal\n• **Kalan öğünler:** ${pendingSlots.length > 0 ? pendingSlots.join(', ') : 'Tüm öğünler tamamlandı!'}\n\nKalan öğünlerde porsiyon dengesini koruyarak günü mükemmel kapatabilirsiniz!`,
+      };
+    }
+
+    const slotLines = plan.slots
+      .map(
+        (s) =>
+          `${s.done ? '✓' : '○'} **${s.time} ${s.label}** (${s.targetKcal} kcal): ${s.instructions.join(', ')}`
+      )
+      .join('\n');
+    return {
+      content: `Bugünkü aktif planınız (**${plan.title}** — ${plan.targetKcal} kcal):\n\n${slotLines}\n\nTamamladığınız öğünleri ana ekrandan işaretleyebilir veya istediğiniz öğünü eşdeğer alternatifle değiştirebilirsiniz!`,
+    };
+  }
+
   if (query.includes('protein')) {
     const remainingProtein = Math.max(0, proteinTarget - consumedProtein);
-    return `Günlük protein hedefiniz **${proteinTarget}g**; şu ana kadar **${consumedProtein}g** tükettiniz. Kalan **${remainingProtein}g** proteini tamamlamak için:\n\n• **Izgara Somon / Tavuk Göğsü** (150g ~ 35g protein)\n• **Lor Peynirli Omlet** (2 yumurta + 50g lor ~ 22g protein)\n• **Süzme Yoğurt & Kinoa Kasesi** (~ 15g protein)\n\nÖğünlerinize ekleyerek hedefinizi rahatça yakalayabilirsiniz! 🍗🥚`;
+    return {
+      content: `Günlük protein hedefiniz **${proteinTarget}g**; şu ana kadar **${consumedProtein}g** tükettiniz. Kalan **${remainingProtein}g** proteini tamamlamak için:\n\n• **Izgara Somon / Tavuk Göğsü** (150g ~ 35g protein)\n• **Lor Peynirli Omlet** (2 yumurta + 50g lor ~ 22g protein)\n• **Süzme Yoğurt & Kinoa Kasesi** (~ 15g protein)\n\nÖğünlerinize ekleyerek hedefinizi rahatça yakalayabilirsiniz!`,
+    };
   }
 
   if (query.includes('su') || query.includes('hidrasyon')) {
     const remainingWater = Math.max(0, waterGoal - waterIntake);
-    return `Harika bir konu! Günlük su hedefiniz **${waterGoal} ml**, şu ana kadar kaydedilen miktar: **${waterIntake} ml**.\n\nHedefe ulaşmak için yaklaşık **${remainingWater} ml** daha su içmeniz metabolizma hızınızı ve tokluk kontrolünüzü destekleyecektir. Küçük yudumlarla gün içine yaymayı unutmayın! 💧`;
+    return {
+      content: `Harika bir konu! Günlük su hedefiniz **${waterGoal} ml**, şu ana kadar kaydedilen miktar: **${waterIntake} ml**.\n\nHedefe ulaşmak için yaklaşık **${remainingWater} ml** daha su içmeniz metabolizma hızınızı ve tokluk kontrolünüzü destekleyecektir. Küçük yudumlarla gün içine yaymayı unutmayın!`,
+    };
   }
 
   if (
@@ -1384,15 +2226,21 @@ export function generateContextualMockDietitianReply(
     query.includes('bmr') ||
     query.includes('hedef')
   ) {
-    return `Mevcut beslenme profiliniz:\n\n• **Günlük Hedef:** ${targetCals} kcal (${goalStr})\n• **Tüketilen:** ${consumedCals} kcal\n• **Kalan Kalori Hakkı:** ${remainingCals} kcal\n• **BMR (Bazal Metabolizma):** ${context?.bmr ?? 1750} kcal\n\nKalan bütçenizi lifli sebzeler ve kaliteli proteinlerle dengeli şekilde kullanabilirsiniz! 🔥`;
+    return {
+      content: `Mevcut beslenme profiliniz:\n\n• **Günlük Hedef:** ${targetCals} kcal (${goalStr})\n• **Tüketilen:** ${consumedCals} kcal\n• **Kalan Kalori Hakkı:** ${remainingCals} kcal\n• **BMR (Bazal Metabolizma):** ${context?.bmr ?? 1750} kcal\n\nKalan bütçenizi lifli sebzeler ve kaliteli proteinlerle dengeli şekilde kullanabilirsiniz!`,
+    };
   }
 
   if (query.includes('akşam') || query.includes('gece')) {
-    return `Akşam saatlerinde sindirimi kolay, glisemik indeksi düşük alternatifler uyku kalitenizi ve gece yağ yakımını destekler.\n\nKalan **${remainingCals} kcal** bütçeniz için önerilerim:\n• **Buharda Brokoli & Fırın Somon** (Hafif ve omega-3 zengini)\n• **Zeytinyağlı Enginar veya Taze Fasulye** eşliğinde cacık\n• **Izgara Hindi Göğsü ve Roka Salatası** 🥗🐟`;
+    return {
+      content: `Akşam saatlerinde sindirimi kolay, glisemik indeksi düşük alternatifler uyku kalitenizi ve gece yağ yakımını destekler.\n\nKalan **${remainingCals} kcal** bütçeniz için önerilerim:\n• **Buharda Brokoli & Fırın Somon** (Hafif ve omega-3 zengini)\n• **Zeytinyağlı Enginar veya Taze Fasulye** eşliğinde cacık\n• **Izgara Hindi Göğsü ve Roka Salatası**`,
+    };
   }
 
   if (query.includes('kahvaltı') || query.includes('sabah')) {
-    return `Güne kan şekerini dengede tutan protein ağırlıklı bir kahvaltıyla başlamak gün boyu gereksiz atıştırma isteklerini sıfırlar.\n\nÖrnek dengeli tabak:\n• 2 adet haşlanmış veya çırpılmış yumurta 🍳\n• Çeyrek avokado ve bol dereotu/maydanoz\n• 30g lor veya sepet peyniri\n• İsteğe bağlı 1 dilim tam buğday ekmeği! 🥑`;
+    return {
+      content: `Güne kan şekerini dengede tutan protein ağırlıklı bir kahvaltıyla başlamak gün boyu gereksiz atıştırma isteklerini sıfırlar.\n\nÖrnek dengeli tabak:\n• 2 adet haşlanmış veya çırpılmış yumurta\n• Çeyrek avokado ve bol dereotu/maydanoz\n• 30g lor veya sepet peyniri\n• İsteğe bağlı 1 dilim tam buğday ekmeği`,
+    };
   }
 
   if (
@@ -1401,12 +2249,25 @@ export function generateContextualMockDietitianReply(
     query.includes('kriz') ||
     query.includes('ara öğün')
   ) {
-    return `Tatlı veya atıştırmalık krizlerinde kalori dengenizi bozmadan keyif alabileceğiniz temiz alternatifler:\n\n• **Tarçınlı Yeşil Elma Dilimleri:** Tarçın kan şekerini anında dengeler 🍏\n• **1-2 Kare Bitter Çikolata (%80+)** ve 5-6 adet çiğ badem 🍫\n• **Kakaolu Chia Puding:** Yoğurt veya badem sütüyle hazırlanmış hafif ara öğün! ✨`;
+    return {
+      content: `Tatlı veya atıştırmalık krizlerinde kalori dengenizi bozmadan keyif alabileceğiniz temiz alternatifler:\n\n• **Tarçınlı Yeşil Elma Dilimleri:** Tarçın kan şekerini anında dengeler\n• **1-2 Kare Bitter Çikolata (%80+)** ve 5-6 adet çiğ badem\n• **Kakaolu Chia Puding:** Yoğurt veya badem sütüyle hazırlanmış hafif ara öğün`,
+    };
   }
 
   if (query.includes('kahve') || query.includes('kafein')) {
-    return `Filtre kahve veya sade Türk kahvesi neredeyse 0 kaloridir ve metabolizma hızını geçici olarak %3-5 artırabilir. Ancak şuruplu veya kremalı kahveler farkında olmadan 250-400 kcal ekleyebilir. Sade veya az yağlı sütle tercih etmek en idealidir! ☕`;
+    return {
+      content: `Filtre kahve veya sade Türk kahvesi neredeyse 0 kaloridir ve metabolizma hızını geçici olarak %3-5 artırabilir. Ancak şuruplu veya kremalı kahveler farkında olmadan 250-400 kcal ekleyebilir. Sade veya az yağlı sütle tercih etmek en idealidir.`,
+    };
   }
 
-  return `Beslenme ve makro hedeflerinizi titizlikle takip ediyorum! Günlük ${targetCals} kcal bütçenizde kalan **${remainingCals} kcal** hakkınızı temiz gıdalarla değerlendirebilirsiniz. Öğün fikirleri, besin kalori değerleri veya alternatif tarifler için dilediğinizi sorabilirsiniz. 🥑✨`;
+  return {
+    content: `Beslenme ve makro hedeflerinizi titizlikle takip ediyorum! Günlük ${targetCals} kcal bütçenizde kalan **${remainingCals} kcal** hakkınızı temiz gıdalarla değerlendirebilirsiniz. Öğün fikirleri, besin kalori değerleri veya alternatif tarifler için dilediğinizi sorabilirsiniz.`,
+  };
+}
+
+export function generateContextualMockDietitianReply(
+  userPrompt: string,
+  context?: UserDietContext
+): string {
+  return generateContextualMockDietitianResponse(userPrompt, context).content;
 }

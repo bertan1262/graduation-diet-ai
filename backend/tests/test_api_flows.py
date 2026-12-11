@@ -316,7 +316,7 @@ def test_diet_app_catalog_exchanges_distribution_and_chat_tools(
     catalog = cat_res.json()
     assert len(catalog["foods"]) == 9
     assert len(catalog["meal_slots"]) == 6
-    assert len(catalog["calorie_presets"]) == 7
+    assert len(catalog["calorie_presets"]) == 11
     assert len(catalog["clinical_risks"]) == 6
 
     # 2. Obese 66y clinical BMR calculation (Adjusted Weight + Practical BMR + 65+ Ideal BMI)

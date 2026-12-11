@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -8,14 +8,25 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useDietStore } from '../store/useDietStore';
-import { UserProfile, CalculationBasis } from '../types';
+import {
+  UserProfile,
+  CalculationBasis,
+  PlanIntensity,
+  PlanProteinLevel,
+} from '../types';
 import { apiService } from '../services/api';
+import {
+  computeAutoTargetKcal,
+  estimatePlanProteinGrams,
+  getClosestPreset,
+} from '../utils/dietPlanEngine';
 import { DraggableRuler } from '../components/onboarding/DraggableRuler';
 import {
   ALLERGY_OPTIONS,
@@ -31,6 +42,25 @@ import {
 
 export { ALLERGY_OPTIONS };
 
+const ONBOARDING_INTENSITY_OPTIONS: readonly {
+  id: PlanIntensity;
+  label: string;
+  hint: string;
+}[] = [
+  { id: 'light', label: 'Hafif', hint: 'Esnek başlangıç' },
+  { id: 'moderate', label: 'Dengeli', hint: 'Önerilen' },
+  { id: 'aggressive', label: 'Yoğun', hint: 'Hızlı sonuç' },
+];
+
+const ONBOARDING_PROTEIN_OPTIONS: readonly {
+  id: PlanProteinLevel;
+  label: string;
+}[] = [
+  { id: 'standard', label: 'Standart' },
+  { id: 'high', label: 'Yüksek Protein' },
+  { id: 'extra_high', label: 'Çok Yüksek' },
+];
+
 interface OnboardingScreenProps {
   onComplete?: () => void;
   isEditing?: boolean;
@@ -43,8 +73,18 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const userProfile = useDietStore((state) => state.userProfile);
   const updateProfile = useDietStore((state) => state.updateProfile);
   const startFreshUserSession = useDietStore((state) => state.startFreshUserSession);
+  const generateDietPlan = useDietStore((state) => state.generateDietPlan);
+  const preferredPlanIntensity = useDietStore((state) => state.preferredPlanIntensity);
+  const preferredPlanProteinLevel = useDietStore((state) => state.preferredPlanProteinLevel);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const toggleDarkMode = useDietStore((state) => state.toggleDarkMode);
+  const [isPreparingPlan, setIsPreparingPlan] = useState(false);
+  const initialTargetCaloriesRef = useRef<number>(userProfile.targetCalories || 2000);
+  const initialPlanIntensityRef = useRef<PlanIntensity>(preferredPlanIntensity || 'moderate');
+  const initialPlanProteinLevelRef = useRef<PlanProteinLevel>(
+    preferredPlanProteinLevel || 'standard'
+  );
+  const hasManualProteinChoiceRef = useRef<boolean>(isEditing);
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
@@ -103,6 +143,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const [dietaryGoal, setDietaryGoal] = useState<UserProfile['dietaryGoal']>(
     userProfile.dietaryGoal || 'weight_loss'
   );
+  const [planIntensity, setPlanIntensity] = useState<PlanIntensity>(
+    isEditing ? preferredPlanIntensity || 'moderate' : 'moderate'
+  );
+  const [planProteinLevel, setPlanProteinLevel] = useState<PlanProteinLevel>(() => {
+    if (isEditing) {
+      return preferredPlanProteinLevel || 'standard';
+    }
+    const initialGoal = userProfile.dietaryGoal || 'weight_loss';
+    return initialGoal === 'muscle_gain' ? 'high' : 'standard';
+  });
 
   // New Cal AI & Calz Wizard States
   const [weeklyPaceKg, setWeeklyPaceKg] = useState<number>(userProfile.weeklyPaceKg || 0.5);
@@ -145,6 +195,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
   const handleSelectGoal = (goal: UserProfile['dietaryGoal']) => {
     setDietaryGoal(goal);
+    if (!hasManualProteinChoiceRef.current) {
+      setPlanProteinLevel(goal === 'muscle_gain' ? 'high' : 'standard');
+    }
     const curW = parseFloat(weightKg) || 76;
     if (goal === 'weight_loss') {
       setTargetWeightKg(String(Math.max(40, Math.round(curW - 5))));
@@ -436,13 +489,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     }
   }, [stage, calcProgress]);
 
-  const handleFinalizeAndStart = () => {
-    // Only wipe demo data on initial onboarding, never when editing an existing profile
-    if (!isEditing) {
-      startFreshUserSession();
-    }
-
-    updateProfile({
+  const buildProfilePayload = useCallback(
+    (): Partial<UserProfile> => ({
       name: name.trim() || 'Kullanıcı',
       gender,
       age: calculatedMetrics.numAge,
@@ -475,7 +523,84 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       weekendFlexibility,
       dietType,
       mainObstacles,
-    });
+    }),
+    [
+      name,
+      gender,
+      calculatedMetrics,
+      dietaryGoal,
+      selectedAllergies,
+      doesSports,
+      sportsDaysPerWeek,
+      calculationBasis,
+      hasDiabetes,
+      hasCholesterol,
+      hasHypertension,
+      weeklyPaceKg,
+      dailyMealsCount,
+      firstMealTime,
+      lastMealTime,
+      weekendFlexibility,
+      dietType,
+      mainObstacles,
+    ]
+  );
+
+  // Live auto-selected calorie & daily protein preview for Stage 4 plan preferences
+  const autoPlanPreview = useMemo(() => {
+    const autoTargetKcal = computeAutoTargetKcal(
+      calculatedMetrics.targetCalories,
+      dietaryGoal,
+      planIntensity,
+      gender
+    );
+    const preset = getClosestPreset(autoTargetKcal);
+    const estimatedProteinG = estimatePlanProteinGrams(preset.kcal, planProteinLevel);
+    return {
+      autoTargetKcal,
+      presetKcal: preset.kcal,
+      estimatedProteinG,
+    };
+  }, [
+    calculatedMetrics.targetCalories,
+    dietaryGoal,
+    planIntensity,
+    planProteinLevel,
+    gender,
+  ]);
+
+  const handleFinalizeAndStart = () => {
+    const targetKcal = calculatedMetrics.targetCalories;
+
+    // Only wipe demo data on initial onboarding; generate once with the user's finalized
+    // Stage 4 intensity & protein preferences so changing selections never causes stale pre-warm conflicts.
+    if (!isEditing) {
+      startFreshUserSession({ preserveDietPlan: false });
+    }
+
+    updateProfile(buildProfilePayload());
+
+    if (isEditing) {
+      // Regenerate when editing if calorie delta is meaningful (>= 75 kcal) or plan preferences changed
+      const hasPreferenceChange =
+        planIntensity !== initialPlanIntensityRef.current ||
+        planProteinLevel !== initialPlanProteinLevelRef.current;
+      if (Math.abs(targetKcal - initialTargetCaloriesRef.current) >= 75 || hasPreferenceChange) {
+        setIsPreparingPlan(true);
+        void generateDietPlan({
+          targetKcal,
+          intensity: planIntensity,
+          proteinLevel: planProteinLevel,
+        });
+      }
+    } else {
+      setIsPreparingPlan(true);
+      void generateDietPlan({
+        targetKcal,
+        intensity: planIntensity,
+        proteinLevel: planProteinLevel,
+      });
+    }
 
     if (onComplete) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -945,16 +1070,151 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           </View>
         </View>
 
+        {/* First Daily Plan Preference Card (Auto Calorie Target + Intensity + Protein Level) */}
+        <View style={styles.summaryInfoCard}>
+          <Text style={styles.summaryCardTitle}>İlk Günlük Plan Tercihin</Text>
+          <Text style={styles.planPrefSubtitle}>
+            Kalori hedefin profiline ve yoğunluğa göre otomatik belirlenir (1200–3000 kcal).
+          </Text>
+
+          {/* Live Auto-Target & Estimated Protein Preview Strip */}
+          <View style={styles.planPrefPreviewRow}>
+            <View style={styles.planPrefPreviewCol}>
+              <Text style={styles.planPrefPreviewLabel}>Otomatik Hedef Kalori</Text>
+              <Text style={[styles.planPrefPreviewValue, { color: theme.primary }]}>
+                {autoPlanPreview.presetKcal} kcal
+              </Text>
+              {autoPlanPreview.autoTargetKcal !== autoPlanPreview.presetKcal && (
+                <Text style={styles.planPrefPreviewSub}>
+                  Hesaplanan: {autoPlanPreview.autoTargetKcal} kcal
+                </Text>
+              )}
+            </View>
+            <View style={styles.planPrefPreviewDivider} />
+            <View style={styles.planPrefPreviewCol}>
+              <Text style={styles.planPrefPreviewLabel}>Tahmini Günlük Protein</Text>
+              <Text style={[styles.planPrefPreviewValue, { color: Colors.protein }]}>
+                ~{autoPlanPreview.estimatedProteinG} g
+              </Text>
+              <Text style={styles.planPrefPreviewSub}>Değişim bazlı önizleme</Text>
+            </View>
+          </View>
+
+          {/* Selector 1: Yoğunluk */}
+          <Text style={styles.planPrefGroupLabel}>Yoğunluk</Text>
+          <View style={styles.planPrefPillRow}>
+            {ONBOARDING_INTENSITY_OPTIONS.map((opt) => {
+              const selected = planIntensity === opt.id;
+              return (
+                <TouchableOpacity
+                  key={opt.id}
+                  style={[
+                    styles.planPrefPill,
+                    selected && styles.planPrefPillActive,
+                  ]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    setPlanIntensity(opt.id);
+                  }}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                >
+                  <Text
+                    style={[
+                      styles.planPrefPillLabel,
+                      selected && styles.planPrefPillLabelActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.planPrefPillMeta,
+                      selected && styles.planPrefPillMetaActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {opt.hint}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* Selector 2: Protein Seviyesi */}
+          <Text style={[styles.planPrefGroupLabel, { marginTop: Spacing.md }]}>
+            Protein Seviyesi
+          </Text>
+          <View style={styles.planPrefPillRow}>
+            {ONBOARDING_PROTEIN_OPTIONS.map((opt) => {
+              const selected = planProteinLevel === opt.id;
+              const levelProteinG = estimatePlanProteinGrams(
+                autoPlanPreview.presetKcal,
+                opt.id
+              );
+              return (
+                <TouchableOpacity
+                  key={opt.id}
+                  style={[
+                    styles.planPrefPill,
+                    selected && styles.planPrefPillActive,
+                  ]}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => {});
+                    hasManualProteinChoiceRef.current = true;
+                    setPlanProteinLevel(opt.id);
+                  }}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                >
+                  <Text
+                    style={[
+                      styles.planPrefPillLabel,
+                      selected && styles.planPrefPillLabelActive,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {opt.label}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.planPrefPillMeta,
+                      selected && styles.planPrefPillMetaActive,
+                    ]}
+                  >
+                    ~{levelProteinG} g/gün
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
         {/* Primary CTA: Hadi Başlayalım! */}
         <TouchableOpacity
           style={styles.summaryStartButton}
           onPress={handleFinalizeAndStart}
           activeOpacity={0.85}
         >
-          <Text style={styles.summaryStartButtonText}>
-            {isEditing ? 'Hedeflerimi Güncelle ve Kaydet ✓' : 'Hadi Başlayalım! 🚀'}
-          </Text>
+          {isPreparingPlan ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text style={styles.summaryStartButtonText}>Planın hazırlanıyor ✨</Text>
+            </View>
+          ) : (
+            <Text style={styles.summaryStartButtonText}>
+              {isEditing ? 'Hedeflerimi Güncelle ve Kaydet ✓' : 'Hadi Başlayalım! 🚀'}
+            </Text>
+          )}
         </TouchableOpacity>
+
+        {!isEditing && (
+          <Text style={styles.donutEditableHint}>
+            Seçtiğiniz yoğunluk ve protein seviyesine göre 6 öğünlük ilk planınız anında hazırlanır.
+          </Text>
+        )}
 
         <TouchableOpacity
           style={styles.summaryReEditBtn}
@@ -1162,7 +1422,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 value={name}
                 onChangeText={setName}
                 placeholder="Örn: Bertan Beyal"
-                placeholderTextColor={Colors.textPlaceholder}
+                placeholderTextColor={theme.textPlaceholder}
               />
             </View>
           </View>
@@ -3365,6 +3625,95 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     summaryDetailVal: {
       ...Typography.captionBold,
       color: theme.textPrimary,
+    },
+    planPrefSubtitle: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+      marginBottom: Spacing.md,
+      lineHeight: 16,
+    },
+    planPrefPreviewRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: theme.surfaceSubtle,
+      borderRadius: BorderRadius.lg,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingVertical: Spacing.sm + 2,
+      paddingHorizontal: Spacing.md,
+      marginBottom: Spacing.md,
+    },
+    planPrefPreviewCol: {
+      flex: 1,
+      alignItems: 'center',
+    },
+    planPrefPreviewDivider: {
+      width: 1,
+      height: 36,
+      backgroundColor: theme.border,
+      marginHorizontal: Spacing.sm,
+    },
+    planPrefPreviewLabel: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+      textAlign: 'center',
+    },
+    planPrefPreviewValue: {
+      ...Typography.h3,
+      fontSize: 18,
+      fontWeight: '800',
+      marginTop: 2,
+      textAlign: 'center',
+    },
+    planPrefPreviewSub: {
+      ...Typography.tiny,
+      fontSize: 10,
+      color: theme.textMuted,
+      marginTop: 1,
+      textAlign: 'center',
+    },
+    planPrefGroupLabel: {
+      ...Typography.captionBold,
+      color: theme.textSecondary,
+      marginBottom: Spacing.xs + 2,
+    },
+    planPrefPillRow: {
+      flexDirection: 'row',
+      gap: Spacing.xs + 2,
+    },
+    planPrefPill: {
+      flex: 1,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1.5,
+      borderColor: theme.border,
+      borderRadius: BorderRadius.lg,
+      paddingVertical: Spacing.sm + 2,
+      paddingHorizontal: Spacing.xs + 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    planPrefPillActive: {
+      backgroundColor: isDarkMode ? theme.primary : '#0F172A',
+      borderColor: isDarkMode ? theme.primary : '#0F172A',
+    },
+    planPrefPillLabel: {
+      ...Typography.captionBold,
+      fontSize: 12,
+      color: theme.textPrimary,
+      textAlign: 'center',
+    },
+    planPrefPillLabelActive: {
+      color: '#FFFFFF',
+    },
+    planPrefPillMeta: {
+      ...Typography.tiny,
+      fontSize: 10,
+      color: theme.textMuted,
+      marginTop: 2,
+      textAlign: 'center',
+    },
+    planPrefPillMetaActive: {
+      color: 'rgba(255, 255, 255, 0.82)',
     },
     summaryStartButton: {
       backgroundColor: isDarkMode ? theme.primary : '#0F172A',

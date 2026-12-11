@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -13,20 +13,25 @@ import {
 } from 'react-native';
 import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
-import { ChatMessage, SuggestedMealAction, UserDietContext } from '../types';
+import { ChatMessage, PlanSwapAction, SuggestedMealAction, UserDietContext } from '../types';
 import { ChatBubble } from '../components/chat/ChatBubble';
 import { QuickPromptChips } from '../components/chat/QuickPromptChips';
 import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { AppIcon } from '../components/common/AppIcon';
 import { useDietStore } from '../store/useDietStore';
 import { secureStorage } from '../services/secureStorage';
+import { getLocalIsoDate } from '../utils/dateUtils';
 import {
   apiService,
   isMedicalQuery,
-  generateContextualMockDietitianReply,
+  generateContextualMockDietitianResponse,
 } from '../services/api';
 
-export const ChatScreen: React.FC = () => {
+export interface ChatScreenProps {
+  isActive?: boolean;
+}
+
+export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
   // Atomic store selectors to prevent unnecessary re-renders
   const userProfile = useDietStore((state) => state.userProfile);
   const todayMeals = useDietStore((state) => state.todayMeals);
@@ -41,6 +46,13 @@ export const ChatScreen: React.FC = () => {
   const updateMeal = useDietStore((state) => state.updateMeal);
   const getDailySummary = useDietStore((state) => state.getDailySummary);
   const useMockData = useDietStore((state) => state.useMockData);
+  const pendingChatPrompt = useDietStore((state) => state.pendingChatPrompt);
+  const setPendingChatPrompt = useDietStore((state) => state.setPendingChatPrompt);
+  const systemHealth = useDietStore((state) => state.systemHealth);
+  const isCheckingHealth = useDietStore((state) => state.isCheckingHealth);
+  const refreshSystemHealth = useDietStore((state) => state.refreshSystemHealth);
+  const applyChatPlanSwap = useDietStore((state) => state.applyChatPlanSwap);
+  const markSuggestedMealAdded = useDietStore((state) => state.markSuggestedMealAdded);
 
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
@@ -52,9 +64,26 @@ export const ChatScreen: React.FC = () => {
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
   const containerRef = useRef<React.ComponentRef<typeof View>>(null);
 
-  // Exact iOS keyboard height compensation (includes QuickType 3-word predictive bar & emoji bar)
+  // Abort any active SSE stream on unmount
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
+    return () => {
+      apiService.abortActiveChatStream();
+    };
+  }, []);
+
+  // Refresh live backend/model health on mount or when chat tab activates
+  useEffect(() => {
+    if (!isActive || useMockData) return;
+    const lastCheckedMs = systemHealth?.checkedAt ? Date.parse(systemHealth.checkedAt) : 0;
+    const isStale = !lastCheckedMs || Date.now() - lastCheckedMs > 30000;
+    if (isStale) {
+      refreshSystemHealth().catch(() => {});
+    }
+  }, [isActive, useMockData, systemHealth?.checkedAt, refreshSystemHealth]);
+
+  // Exact iOS keyboard height compensation (guarded by isActive so hidden tabs never animate)
+  useEffect(() => {
+    if (!isActive || Platform.OS !== 'ios') return;
 
     const updateOverlap = (screenY: number, duration = 220) => {
       containerRef.current?.measureInWindow((_x: number, y: number, _w: number, height: number) => {
@@ -87,7 +116,7 @@ export const ChatScreen: React.FC = () => {
       frameSub.remove();
       hideSub.remove();
     };
-  }, []);
+  }, [isActive]);
 
   // Hydrate MongoDB chat history on mount when live & authenticated
   useEffect(() => {
@@ -128,8 +157,12 @@ export const ChatScreen: React.FC = () => {
   };
 
   // Build client-side user context payload for personalized dietary suggestions
-  const buildUserContext = (): UserDietContext => {
+  const buildUserContext = useCallback((): UserDietContext => {
     const summary = getDailySummary();
+    const { activeDietPlan, planCompletions } = useDietStore.getState();
+    const todayKey = getLocalIsoDate();
+    const todayDoneMap = planCompletions?.[todayKey] || {};
+
     return {
       targetCalories: userProfile.targetCalories,
       consumedCalories: summary.totalCalories,
@@ -147,8 +180,24 @@ export const ChatScreen: React.FC = () => {
       targetWeightKg: userProfile.targetWeightKg,
       bmr: userProfile.bmr,
       recentMealNames: todayMeals.slice(-5).map((m) => m.name),
+      ...(activeDietPlan
+        ? {
+            activePlan: {
+              title: activeDietPlan.title,
+              targetKcal: activeDietPlan.targetKcal,
+              slots: activeDietPlan.slots.map((slot) => ({
+                slotId: slot.slotId,
+                label: slot.label,
+                time: slot.time,
+                instructions: slot.instructions,
+                targetKcal: slot.targetKcal,
+                done: Boolean(todayDoneMap[slot.slotId]),
+              })),
+            },
+          }
+        : {}),
     };
-  };
+  }, [getDailySummary, userProfile, waterIntakeMl, todayMeals]);
 
   const handleClearHistory = () => {
     Alert.alert(
@@ -160,6 +209,8 @@ export const ChatScreen: React.FC = () => {
           text: 'Sıfırla',
           style: 'destructive',
           onPress: () => {
+            apiService.abortActiveChatStream();
+            setIsTyping(false);
             clearChatMessages();
             if (!useDietStore.getState().useMockData) {
               apiService.clearChatHistory().catch(() => {});
@@ -170,7 +221,7 @@ export const ChatScreen: React.FC = () => {
     );
   };
 
-  const handleAddSuggestedMeal = (meal: SuggestedMealAction) => {
+  const handleAddSuggestedMeal = (meal: SuggestedMealAction, messageId: string) => {
     const payload = {
       name: meal.name,
       portionGrams: meal.portionGrams,
@@ -184,6 +235,7 @@ export const ChatScreen: React.FC = () => {
       sodiumMg: meal.sodiumMg,
     };
     const created = addMeal(payload);
+    markSuggestedMealAdded(messageId);
     if (!useDietStore.getState().useMockData) {
       apiService
         .createMealLog(payload)
@@ -196,113 +248,202 @@ export const ChatScreen: React.FC = () => {
     }
   };
 
-  const handleSendMessage = (textToSend?: string) => {
-    const rawText = textToSend !== undefined ? textToSend : inputText;
-    const trimmed = rawText.trim();
-    if (!trimmed || isTyping) return;
+  const handleApplyPlanSwap = useCallback(
+    async (swap: PlanSwapAction, messageId: string): Promise<boolean> => {
+      if (!useDietStore.getState().activeDietPlan) {
+        Alert.alert(
+          'Aktif Plan Bulunamadı',
+          'Bu değişikliği uygulamak için önce Ana Sayfa veya Plan sekmesinden bir günlük plan oluşturun.'
+        );
+        return false;
+      }
+      return applyChatPlanSwap(swap, messageId);
+    },
+    [applyChatPlanSwap]
+  );
 
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      content: trimmed,
-      timestamp: getTimeString(),
-    };
+  const handleSendMessage = useCallback(
+    (textToSend?: string) => {
+      const rawText = textToSend !== undefined ? textToSend : inputText;
+      const trimmed = rawText.trim();
+      if (!trimmed || isTyping) return;
 
-    addChatMessage(userMessage);
-    if (textToSend === undefined) {
-      setInputText('');
-    }
-    setIsTyping(true);
+      const userMessage: ChatMessage = {
+        id: `user-${Date.now()}`,
+        sender: 'user',
+        content: trimmed,
+        timestamp: getTimeString(),
+      };
 
-    const clientContext = buildUserContext();
-    const useMock = useDietStore.getState().useMockData;
+      addChatMessage(userMessage);
+      if (textToSend === undefined) {
+        setInputText('');
+      }
+      setIsTyping(true);
 
-    if (useMock) {
-      // Deterministic offline context-aware reply
-      setTimeout(() => {
-        const isMedical = isMedicalQuery(trimmed);
-        const replyText = isMedical
-          ? 'Sağlığınız her şeyden önemlidir. DietAI genel beslenme ve kalori rehberliği sunar; tıbbi tanı koyamaz ve ilaç tedavisi öneremez. Lütfen bu durumu mutlaka hekiminize veya uzman bir klinik diyetisyene danışınız.'
-          : generateContextualMockDietitianReply(trimmed, clientContext);
+      const clientContext = buildUserContext();
+      const useMock = useDietStore.getState().useMockData;
 
-        const assistantMessage: ChatMessage = {
-          id: `assistant-${Date.now()}`,
-          sender: 'assistant',
-          content: replyText,
-          timestamp: getTimeString(),
-          isMedicalWarning: isMedical,
-          safety_flag_triggered: isMedical,
-        };
+      if (useMock) {
+        // Deterministic offline context-aware reply (with real planSwap support)
+        setTimeout(() => {
+          const isMedical = isMedicalQuery(trimmed);
+          const mockResp = isMedical
+            ? {
+                content:
+                  'Sağlığınız her şeyden önemlidir. DietAI genel beslenme ve kalori rehberliği sunar; tıbbi tanı koyamaz ve ilaç tedavisi öneremez. Lütfen bu durumu mutlaka hekiminize veya uzman bir klinik diyetisyene danışınız.',
+              }
+            : generateContextualMockDietitianResponse(trimmed, clientContext);
 
-        addChatMessage(assistantMessage);
-        setIsTyping(false);
-      }, 700);
-    } else {
-      // Live backend streaming integration (updates bubble token-by-token as LM Studio generates)
-      const streamMsgId = `assistant-${Date.now()}`;
-      let bubbleCreated = false;
+          const assistantMessage: ChatMessage = {
+            id: `assistant-${Date.now()}`,
+            sender: 'assistant',
+            content: mockResp.content,
+            timestamp: getTimeString(),
+            isMedicalWarning: isMedical,
+            safety_flag_triggered: isMedical,
+            ...(mockResp.planSwap ? { planSwap: mockResp.planSwap } : {}),
+          };
 
-      apiService
-        .streamChatMessage(trimmed, clientContext, (accumulatedText) => {
-          if (!bubbleCreated) {
-            bubbleCreated = true;
-            addChatMessage({
-              id: streamMsgId,
-              sender: 'assistant',
-              content: accumulatedText,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, { content: accumulatedText });
-          }
-        })
-        .then((liveMessage) => {
-          const isWarning = Boolean(
-            liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
-          );
-          if (!bubbleCreated) {
-            addChatMessage({
-              ...liveMessage,
-              isMedicalWarning: isWarning,
-              safety_flag_triggered: isWarning,
-              suggestedMeal: liveMessage.suggestedMeal,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, {
-              content: liveMessage.content,
-              isMedicalWarning: isWarning,
-              safety_flag_triggered: isWarning,
-              suggestedMeal: liveMessage.suggestedMeal,
-              timestamp: getTimeString(),
-            });
-          }
-        })
-        .catch(() => {
-          const errorText =
-            '⚠️ Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.';
-          if (!bubbleCreated) {
-            addChatMessage({
-              id: streamMsgId,
-              sender: 'assistant',
-              content: errorText,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, { content: errorText });
-          }
-        })
-        .finally(() => {
+          addChatMessage(assistantMessage);
           setIsTyping(false);
-        });
+        }, 700);
+      } else {
+        // Live backend streaming integration (updates bubble token-by-token as LM Studio generates)
+        const streamMsgId = `assistant-${Date.now()}`;
+        let bubbleCreated = false;
+        let lastStreamedText = '';
+
+        apiService
+          .streamChatMessage(trimmed, clientContext, (accumulatedText) => {
+            lastStreamedText = accumulatedText;
+            if (!bubbleCreated) {
+              bubbleCreated = true;
+              addChatMessage({
+                id: streamMsgId,
+                sender: 'assistant',
+                content: accumulatedText,
+                timestamp: getTimeString(),
+              });
+            } else {
+              updateChatMessage(streamMsgId, { content: accumulatedText });
+            }
+          })
+          .then((liveMessage) => {
+            const isWarning = Boolean(
+              liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
+            );
+            if (!bubbleCreated) {
+              addChatMessage({
+                ...liveMessage,
+                isMedicalWarning: isWarning,
+                safety_flag_triggered: isWarning,
+                suggestedMeal: liveMessage.suggestedMeal,
+                planSwap: liveMessage.planSwap,
+                timestamp: getTimeString(),
+              });
+            } else {
+              updateChatMessage(streamMsgId, {
+                content: liveMessage.content,
+                isMedicalWarning: isWarning,
+                safety_flag_triggered: isWarning,
+                suggestedMeal: liveMessage.suggestedMeal,
+                planSwap: liveMessage.planSwap,
+                timestamp: getTimeString(),
+              });
+            }
+          })
+          .catch((err: any) => {
+            if (err?.name === 'AbortError' || err?.message === 'STREAM_ABORTED') {
+              return;
+            }
+            const realError =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.';
+
+            if (bubbleCreated && lastStreamedText.trim().length > 0) {
+              updateChatMessage(streamMsgId, {
+                content: `${lastStreamedText.trim()}\n\n⚠️ Akış kesintiye uğradı: ${realError}`,
+              });
+            } else if (bubbleCreated) {
+              updateChatMessage(streamMsgId, { content: `⚠️ ${realError}` });
+            } else {
+              addChatMessage({
+                id: streamMsgId,
+                sender: 'assistant',
+                content: `⚠️ ${realError}`,
+                timestamp: getTimeString(),
+              });
+            }
+          })
+          .finally(() => {
+            setIsTyping(false);
+          });
+      }
+    },
+    [inputText, isTyping, addChatMessage, updateChatMessage, buildUserContext]
+  );
+
+  // Consume pendingChatPrompt from Dashboard/Plan/Camera handoff when active
+  useEffect(() => {
+    if (!isActive || !pendingChatPrompt || !pendingChatPrompt.trim() || isTyping) return;
+    const promptToRun = pendingChatPrompt.trim();
+    const timer = setTimeout(() => {
+      setPendingChatPrompt(null);
+      handleSendMessage(promptToRun);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isActive, pendingChatPrompt, isTyping, setPendingChatPrompt, handleSendMessage]);
+
+  const headerStatusInfo = useMemo(() => {
+    if (useMockData) {
+      return {
+        dotStyle: styles.mockDot,
+        label: 'Demo Modu • Çevrimdışı Veri',
+      };
     }
-  };
+    if (!systemHealth) {
+      return {
+        dotStyle: isCheckingHealth ? styles.mockDot : styles.onlineDot,
+        label: isCheckingHealth ? 'Sunucu kontrol ediliyor...' : 'Çevrimiçi • Beslenme Koçu',
+      };
+    }
+    if (!systemHealth.reachable) {
+      return {
+        dotStyle: styles.errorDot,
+        label: 'Sunucuya Ulaşılamıyor',
+      };
+    }
+    if (!systemHealth.aiServiceReachable || !systemHealth.llmServerReachable || !systemHealth.hasLoadedModel) {
+      return {
+        dotStyle: styles.mockDot,
+        label: systemHealth.aiMockFallback
+          ? 'Sunucu Aktif • Yedek Yanıt Modu'
+          : 'Yerel AI Modeli Yüklü Değil',
+      };
+    }
+    const rawModel = systemHealth.activeChatModel || systemHealth.loadedModels[0] || '';
+    const shortModel = rawModel.split('/').pop() || rawModel;
+    const clippedModel = shortModel.length > 22 ? `${shortModel.slice(0, 20)}…` : shortModel;
+    return {
+      dotStyle: styles.onlineDot,
+      label: clippedModel
+        ? `${clippedModel} • ${systemHealth.latencyMs} ms`
+        : `Model Hazır • ${systemHealth.latencyMs} ms`,
+    };
+  }, [useMockData, systemHealth, isCheckingHealth, styles.mockDot, styles.onlineDot, styles.errorDot]);
+
+  const effectiveKeyboardPadding = isActive ? keyboardPadding : 0;
 
   return (
     <View
       ref={containerRef}
       collapsable={false}
-      style={[styles.screenContainer, keyboardPadding > 0 && { paddingBottom: keyboardPadding }]}
+      style={[
+        styles.screenContainer,
+        effectiveKeyboardPadding > 0 && { paddingBottom: effectiveKeyboardPadding },
+      ]}
     >
       {/* 1. Header Bar with Clear Chat Action */}
       <View style={styles.topHeader}>
@@ -310,12 +451,12 @@ export const ChatScreen: React.FC = () => {
           <View style={styles.headerAvatar}>
             <AppIcon name="sparkles" size={18} color={theme.primary} strokeWidth={2.2} />
           </View>
-          <View>
+          <View style={styles.headerTextCol}>
             <Text style={styles.headerTitle}>DietAI Diyetisyeni</Text>
             <View style={styles.headerStatusRow}>
-              <View style={[styles.onlineDot, useMockData && styles.mockDot]} />
-              <Text style={styles.headerSubtitle}>
-                {useMockData ? 'Demo Modu • Çevrimdışı Veri' : 'Çevrimiçi • Beslenme Koçu'}
+              <View style={[styles.onlineDot, headerStatusInfo.dotStyle]} />
+              <Text style={styles.headerSubtitle} numberOfLines={1}>
+                {headerStatusInfo.label}
               </Text>
             </View>
           </View>
@@ -358,7 +499,11 @@ export const ChatScreen: React.FC = () => {
         data={messages}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => (
-          <ChatBubble message={item} onAddSuggestedMeal={handleAddSuggestedMeal} />
+          <ChatBubble
+            message={item}
+            onAddSuggestedMeal={handleAddSuggestedMeal}
+            onApplyPlanSwap={handleApplyPlanSwap}
+          />
         )}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
@@ -367,7 +512,7 @@ export const ChatScreen: React.FC = () => {
       />
 
       {/* 4. Interactive Quick Prompt Suggestion Chips (hidden while typing so keyboard & input have full space) */}
-      {keyboardPadding === 0 && (
+      {effectiveKeyboardPadding === 0 && (
         <QuickPromptChips
           onSelectPrompt={(promptText) => handleSendMessage(promptText)}
           disabled={isTyping}
@@ -422,6 +567,11 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     headerTitleGroup: {
       flexDirection: 'row',
       alignItems: 'center',
+      flex: 1,
+      marginRight: Spacing.sm,
+    },
+    headerTextCol: {
+      flex: 1,
     },
     headerAvatar: {
       width: 36,
@@ -457,6 +607,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     mockDot: {
       backgroundColor: '#F59E0B',
+    },
+    errorDot: {
+      backgroundColor: '#EF4444',
     },
     headerSubtitle: {
       ...Typography.tiny,

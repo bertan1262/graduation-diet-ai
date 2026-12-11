@@ -19,6 +19,7 @@ import { AppIcon } from '../common/AppIcon';
 export const AuthCard: React.FC = () => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const useMockData = useDietStore((state) => state.useMockData);
+  const authRevision = useDietStore((state) => state.authRevision);
   const userProfile = useDietStore((state) => state.userProfile);
   const updateProfile = useDietStore((state) => state.updateProfile);
 
@@ -26,6 +27,7 @@ export const AuthCard: React.FC = () => {
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [isFormExpanded, setIsFormExpanded] = useState<boolean>(false);
   const [user, setUser] = useState<BackendUser | null>(null);
   const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -59,7 +61,7 @@ export const AuthCard: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [useMockData]);
+  }, [useMockData, authRevision]);
 
   const syncProfileAfterAuth = async (authedUser: BackendUser | null) => {
     try {
@@ -99,7 +101,7 @@ export const AuthCard: React.FC = () => {
     setErrorMessage(null);
 
     if (useMockData) {
-      setErrorMessage('Bulut hesabı için Geliştirici Ayarlarından Mock Modunu kapatın.');
+      setErrorMessage('Bulut hesabı için Sunucu & Yerel AI Durumu kartından Demo Modunu kapatın.');
       return;
     }
 
@@ -136,6 +138,7 @@ export const AuthCard: React.FC = () => {
 
       const resolvedUser = tokenRes.user ?? (await apiService.getMe());
       setUser(resolvedUser);
+      setIsFormExpanded(false);
       setPassword('');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       await syncProfileAfterAuth(resolvedUser);
@@ -155,7 +158,7 @@ export const AuthCard: React.FC = () => {
         text: 'Çıkış Yap',
         style: 'destructive',
         onPress: async () => {
-          await apiService.clearSessionTokens();
+          await apiService.logout();
           setUser(null);
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         },
@@ -220,8 +223,40 @@ export const AuthCard: React.FC = () => {
             <Text style={styles.logoutBtnText}>Oturumu Kapat</Text>
           </TouchableOpacity>
         </View>
+      ) : !isFormExpanded ? (
+        <TouchableOpacity
+          style={styles.expandToggleBtn}
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setIsFormExpanded(true);
+            setErrorMessage(null);
+          }}
+          activeOpacity={0.8}
+        >
+          <View style={styles.expandToggleLeft}>
+            <AppIcon
+              name="login"
+              size={15}
+              color={isDarkMode ? theme.primary : Colors.primaryDark}
+              strokeWidth={2.2}
+            />
+            <Text style={styles.expandToggleText}>Giriş Yap veya Hesap Oluştur</Text>
+          </View>
+          <AppIcon name="chevronDown" size={16} color={theme.textMuted} strokeWidth={2.1} />
+        </TouchableOpacity>
       ) : (
         <View>
+          <TouchableOpacity
+            style={styles.collapseLinkRow}
+            onPress={() => {
+              setIsFormExpanded(false);
+              setErrorMessage(null);
+            }}
+            activeOpacity={0.75}
+          >
+            <Text style={styles.collapseLinkText}>Formu Gizle</Text>
+          </TouchableOpacity>
+
           {/* Mode Switcher */}
           <View style={styles.segmentRow}>
             <TouchableOpacity
@@ -513,5 +548,35 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       ...Typography.captionBold,
       fontSize: 14,
       color: '#FFFFFF',
+    },
+    expandToggleBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: theme.surfaceSubtle,
+      borderRadius: BorderRadius.lg,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: Spacing.md,
+      paddingVertical: Spacing.sm + 4,
+    },
+    expandToggleLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+    },
+    expandToggleText: {
+      ...Typography.captionBold,
+      fontSize: 13,
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    collapseLinkRow: {
+      alignSelf: 'flex-end',
+      marginBottom: Spacing.xs + 2,
+    },
+    collapseLinkText: {
+      ...Typography.tiny,
+      fontWeight: '700',
+      color: theme.textMuted,
     },
   });

@@ -4,21 +4,23 @@ import {
   Text,
   View,
   ScrollView,
-  Switch,
   TouchableOpacity,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import Svg, { Line, Polyline, Circle as SvgCircle } from 'react-native-svg';
 import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useDietStore } from '../store/useDietStore';
-import { apiService } from '../services/api';
 import { OnboardingScreen } from './OnboardingScreen';
 import { DIET_TYPES } from '../components/onboarding/OnboardingConstants';
 import { refreshSeedWeightLogs, useLiveToday } from '../utils/dateUtils';
 import { AuthCard } from '../components/profile/AuthCard';
 import { ClinicalSummaryCard } from '../components/profile/ClinicalSummaryCard';
+import { ServerAiStatusCard } from '../components/profile/ServerAiStatusCard';
+import { AppIcon } from '../components/common/AppIcon';
 
 export const ProfileScreen: React.FC = () => {
   const userProfile = useDietStore((state) => state.userProfile);
@@ -26,8 +28,6 @@ export const ProfileScreen: React.FC = () => {
   const rawWeeklyWeightLogs = useDietStore((state) => state.weeklyWeightLogs);
   const addWeeklyWeightLog = useDietStore((state) => state.addWeeklyWeightLog);
   const markWeeklyLogCalibrated = useDietStore((state) => state.markWeeklyLogCalibrated);
-  const useMockData = useDietStore((state) => state.useMockData);
-  const setUseMockData = useDietStore((state) => state.setUseMockData);
   const resetDay = useDietStore((state) => state.resetDay);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const setHasCompletedOnboarding = useDietStore((state) => state.setHasCompletedOnboarding);
@@ -41,7 +41,6 @@ export const ProfileScreen: React.FC = () => {
   const [isEditing, setIsEditing] = useState(false);
   const [isClinicalExpanded, setIsClinicalExpanded] = useState(false);
   const [weeklyInputKg, setWeeklyInputKg] = useState(String(userProfile.weightKg));
-  const apiConfig = apiService.getConfig();
 
   // Weekly Weight Sparkline Data
   const sparklineData = useMemo(() => {
@@ -439,7 +438,16 @@ export const ProfileScreen: React.FC = () => {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.background }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+      >
       {/* Clean & Decluttered Profile Header Card */}
       <View style={styles.card}>
         <View style={styles.profileTopRow}>
@@ -811,20 +819,15 @@ export const ProfileScreen: React.FC = () => {
 
       {/* Target Macros & Nutrition Plan */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>⚡ Metabolizma & Günlük Hedefler</Text>
+        <View style={styles.sectionTitleRow}>
+          <AppIcon name="target" size={17} color={theme.primary} strokeWidth={2.2} />
+          <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Günlük Beslenme Hedefleri</Text>
+        </View>
 
         <View style={styles.row}>
           <Text style={styles.rowLabel}>Günlük Kalori Hedefi</Text>
           <Text style={[styles.rowValue, { color: theme.primary, fontSize: 18 }]}>
             {userProfile.targetCalories} kcal
-          </Text>
-        </View>
-        <View style={styles.divider} />
-
-        <View style={styles.row}>
-          <Text style={styles.rowLabel}>Bazal & Toplam Harcama</Text>
-          <Text style={styles.rowValue}>
-            BMR: {userProfile.bmr} kcal • TDEE: {userProfile.tdee} kcal
           </Text>
         </View>
         <View style={styles.divider} />
@@ -841,59 +844,9 @@ export const ProfileScreen: React.FC = () => {
           <Text style={styles.rowLabel}>Spor & Egzersiz Rutini</Text>
           <Text style={styles.rowValue}>
             {userProfile.doesSports
-              ? `🏃 Haftada ${userProfile.sportsDaysPerWeek || 3} Gün`
-              : '🚶 Düzenli Spor Yok'}
+              ? `Haftada ${userProfile.sportsDaysPerWeek || 3} Gün`
+              : 'Düzenli Spor Yok'}
           </Text>
-        </View>
-        <View style={styles.divider} />
-
-        <View style={styles.row}>
-          <Text style={styles.rowLabel}>Kronik Sağlık Durumu</Text>
-          <View style={styles.clinicalTagsContainer}>
-            {userProfile.hasDiabetes && (
-              <View
-                style={[
-                  styles.conditionTag,
-                  { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2' },
-                ]}
-              >
-                <Text style={[styles.conditionTagText, { color: theme.danger }]}>
-                  🩸 Diyabet
-                </Text>
-              </View>
-            )}
-            {userProfile.hasCholesterol && (
-              <View
-                style={[
-                  styles.conditionTag,
-                  { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.2)' : '#FEF3C7' },
-                ]}
-              >
-                <Text style={[styles.conditionTagText, { color: theme.calories }]}>
-                  🫀 Kolesterol
-                </Text>
-              </View>
-            )}
-            {userProfile.hasHypertension && (
-              <View
-                style={[
-                  styles.conditionTag,
-                  { backgroundColor: isDarkMode ? 'rgba(168, 85, 247, 0.2)' : '#F3E8FF' },
-                ]}
-              >
-                <Text style={[styles.conditionTagText, { color: '#9333EA' }]}>
-                  🩺 Hipertansiyon
-                </Text>
-              </View>
-            )}
-            {!userProfile.hasDiabetes &&
-              !userProfile.hasCholesterol &&
-              !userProfile.hasHypertension && (
-                <Text style={[styles.rowValue, { color: theme.textMuted }]}>
-                  Kronik risk faktörü yok
-                </Text>
-              )}
-          </View>
         </View>
 
         {/* Expandable Clinical Details Accordion */}
@@ -903,13 +856,13 @@ export const ProfileScreen: React.FC = () => {
           activeOpacity={0.75}
         >
           <View style={styles.clinicalAccordionTitleGroup}>
-            <Text style={styles.clinicalAccordionIcon}>🔬</Text>
+            <AppIcon name="info" size={15} color={theme.primary} strokeWidth={2.1} />
             <Text style={styles.clinicalAccordionTitle}>
-              Gelişmiş Formül & Hesaplama Detayları
+              Gelişmiş Formül & Öğün Saatleri
             </Text>
           </View>
           <Text style={styles.clinicalAccordionChevron}>
-            {isClinicalExpanded ? '▴ Gizle' : '▾ Göster'}
+            {isClinicalExpanded ? 'Gizle' : 'Göster'}
           </Text>
         </TouchableOpacity>
 
@@ -929,8 +882,8 @@ export const ProfileScreen: React.FC = () => {
               <Text style={styles.rowLabel}>Hesaplama Dayanağı</Text>
               <Text style={styles.rowValue}>
                 {userProfile.calculationBasis === 'ideal'
-                  ? '🎯 İdeal Kilo Bazlı'
-                  : '⚖️ Mevcut Kilo Bazlı'}
+                  ? 'İdeal Kilo Bazlı'
+                  : 'Mevcut Kilo Bazlı'}
               </Text>
             </View>
             <View style={styles.divider} />
@@ -944,7 +897,7 @@ export const ProfileScreen: React.FC = () => {
             <View style={styles.row}>
               <Text style={styles.rowLabel}>Günlük Öğün & Saat Aralığı</Text>
               <Text style={styles.rowValue}>
-                🍽️ {userProfile.dailyMealsCount || 3} Öğün ({userProfile.firstMealTime || '09:00'} –{' '}
+                {userProfile.dailyMealsCount || 3} Öğün ({userProfile.firstMealTime || '09:00'} –{' '}
                 {userProfile.lastMealTime || '19:00'})
               </Text>
             </View>
@@ -954,7 +907,7 @@ export const ProfileScreen: React.FC = () => {
               <Text style={styles.rowLabel}>Hafta Sonu Esnekliği</Text>
               <Text style={styles.rowValue}>
                 {userProfile.weekendFlexibility !== false
-                  ? '😋 Cumartesi & Pazar Aktif'
+                  ? 'Cumartesi & Pazar Aktif'
                   : 'Standart Sabit Plan'}
               </Text>
             </View>
@@ -969,8 +922,8 @@ export const ProfileScreen: React.FC = () => {
               { backgroundColor: isDarkMode ? 'rgba(59, 130, 246, 0.2)' : Colors.proteinLight },
             ]}
           >
-            <Text style={[styles.macroPillText, { color: theme.protein }]}>
-              🥩 Protein: {userProfile.targetProteinGrams}g
+            <Text style={[styles.macroPillText, { color: isDarkMode ? '#93C5FD' : Colors.protein }]}>
+              Protein: {userProfile.targetProteinGrams}g
             </Text>
           </View>
           <View
@@ -979,8 +932,8 @@ export const ProfileScreen: React.FC = () => {
               { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.2)' : Colors.carbsLight },
             ]}
           >
-            <Text style={[styles.macroPillText, { color: theme.calories }]}>
-              🌾 Karb: {userProfile.targetCarbsGrams}g
+            <Text style={[styles.macroPillText, { color: isDarkMode ? '#FCD34D' : '#B45309' }]}>
+              Karb: {userProfile.targetCarbsGrams}g
             </Text>
           </View>
           <View
@@ -989,8 +942,8 @@ export const ProfileScreen: React.FC = () => {
               { backgroundColor: isDarkMode ? 'rgba(236, 72, 153, 0.2)' : Colors.fatLight },
             ]}
           >
-            <Text style={[styles.macroPillText, { color: theme.fat }]}>
-              🥑 Yağ: {userProfile.targetFatGrams}g
+            <Text style={[styles.macroPillText, { color: isDarkMode ? '#F472B6' : Colors.fat }]}>
+              Yağ: {userProfile.targetFatGrams}g
             </Text>
           </View>
           <View
@@ -999,20 +952,20 @@ export const ProfileScreen: React.FC = () => {
               { backgroundColor: isDarkMode ? 'rgba(6, 182, 212, 0.2)' : Colors.waterLight },
             ]}
           >
-            <Text style={[styles.macroPillText, { color: theme.water }]}>
-              💧 Su: {userProfile.waterGoalMl}ml
+            <Text style={[styles.macroPillText, { color: isDarkMode ? '#38BDF8' : '#0E7490' }]}>
+              Su: {userProfile.waterGoalMl}ml
             </Text>
           </View>
         </View>
       </View>
 
-      {/* Upgraded DietAssist Clinical Summary Card */}
+      {/* Single Authoritative Metabolic & Clinical Summary Card */}
       <ClinicalSummaryCard />
 
       {/* Allergies & Dietary Preferences */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
-          <Text style={styles.sectionTitle}>🌿 Besin Alerjileri & Hassasiyetler</Text>
+          <Text style={styles.sectionTitle}>Besin Alerjileri & Hassasiyetler</Text>
           <TouchableOpacity onPress={() => setIsEditing(true)}>
             <Text style={styles.editLinkText}>Düzenle</Text>
           </TouchableOpacity>
@@ -1029,124 +982,42 @@ export const ProfileScreen: React.FC = () => {
         ) : (
           <View style={styles.noAllergyBox}>
             <Text style={styles.noAllergyText}>
-              ✨ Kayıtlı besin hassasiyeti bulunmuyor. DiyetAI tüm gıda gruplarını güvenli kabul eder.
+              Kayıtlı besin hassasiyeti bulunmuyor. DietAI tüm gıda gruplarını güvenli kabul eder.
             </Text>
           </View>
         )}
       </View>
 
-      {/* Developer & Architecture Settings */}
+      {/* Live Backend & Local AI Status + LAN URL Override Card */}
+      <ServerAiStatusCard />
+
+      {/* App Maintenance Tools */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>⚙️ Geliştirici, Güvenlik & API Ayarları</Text>
-
-        {/* Active Telemetry Status Banner */}
-        <View
-          style={[
-            styles.telemetryBanner,
-            {
-              backgroundColor: useMockData
-                ? isDarkMode
-                  ? 'rgba(245, 158, 11, 0.15)'
-                  : '#FEF3C7'
-                : isDarkMode
-                ? 'rgba(16, 185, 129, 0.15)'
-                : '#D1FAE5',
-              borderColor: useMockData ? theme.calories : theme.primary,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.telemetryBannerTitle,
-              { color: useMockData ? (isDarkMode ? '#FCD34D' : '#B45309') : theme.primary },
-            ]}
-          >
-            {useMockData
-              ? '🟡 Aktif Mod: Yerel Mock JSON Motoru'
-              : '🟢 Aktif Mod: Canlı FastAPI & Gemini Backend'}
-          </Text>
-          <Text
-            style={[
-              styles.telemetryBannerDesc,
-              {
-                color: useMockData
-                  ? isDarkMode
-                    ? '#FDE68A'
-                    : '#92400E'
-                  : isDarkMode
-                  ? '#6EE7B7'
-                  : Colors.primaryDark,
-              },
-            ]}
-          >
-            {useMockData
-              ? 'Backend kapalı olsa bile kamera analizi ve sohbet çevrimdışı çalışır.'
-              : `Endpoint: ${apiConfig.baseUrl} (${
-                  apiConfig.isHttps ? '🔒 HTTPS Şifreli' : '🛠️ Geliştirme Modu'
-                })`}
-          </Text>
-          <Text
-            style={[
-              styles.telemetryBannerDesc,
-              {
-                marginTop: 4,
-                color: useMockData
-                  ? isDarkMode
-                    ? '#FDE68A'
-                    : '#92400E'
-                  : isDarkMode
-                  ? '#6EE7B7'
-                  : Colors.primaryDark,
-              },
-            ]}
-          >
-            {`🛡️ JWT Depolama: ${
-              apiConfig.isSecureStoreActive
-                ? 'Expo SecureStore (Keychain / Keystore)'
-                : 'Expo Web Güvenli Geri Dönüş'
-            } • Üretim HTTPS Zorunluluğu Aktif`}
-          </Text>
-        </View>
-
-        <View style={styles.row}>
-          <View style={{ flex: 1, paddingRight: Spacing.md }}>
-            <Text style={styles.rowLabel}>Sahte Veri Modu (Mock Data)</Text>
-            <Text style={styles.rowDesc}>
-              Açıkken backend servisleri aranmaz; deterministik test verileri kullanılır.
-            </Text>
-          </View>
-          <Switch
-            value={useMockData}
-            onValueChange={setUseMockData}
-            trackColor={{ false: theme.border, true: theme.primaryLight }}
-            thumbColor={useMockData ? theme.primary : '#f4f3f4'}
-          />
-        </View>
-
-        <View style={styles.divider} />
+        <Text style={styles.sectionTitle}>Uygulama Araçları</Text>
 
         <TouchableOpacity
-          style={[styles.editProfileButton, { marginBottom: Spacing.sm }]}
+          style={[styles.editProfileButton, { marginTop: Spacing.xs, marginBottom: Spacing.sm }]}
           onPress={() => setHasCompletedOnboarding(false)}
           activeOpacity={0.8}
         >
           <Text style={styles.editProfileButtonText}>
-            🪄 İlk Açılış Karşılama Sihirbazını Test Et
+            İlk Açılış Karşılama Sihirbazını Tekrar Aç
           </Text>
         </TouchableOpacity>
 
         <TouchableOpacity style={styles.resetButton} onPress={handleResetDay} activeOpacity={0.8}>
-          <Text style={styles.resetButtonText}>🗑️ Bugünkü Kayıtları Sıfırla (Güvenli)</Text>
+          <Text style={styles.resetButtonText}>Bugünkü Kayıtları Sıfırla (Güvenli)</Text>
         </TouchableOpacity>
       </View>
 
       {/* App Version & Credits Footer */}
       <View style={styles.footerContainer}>
-        <Text style={styles.footerBrand}>DietAI Mobile • v1.0.0 (Expo SDK 58)</Text>
-        <Text style={styles.footerSub}>Mifflin-St Jeor & Gemini Flash Hibrit Beslenme Motoru</Text>
+        <Text style={styles.footerBrand}>DietAI Mobile • v1.0.0</Text>
+        <Text style={styles.footerSub}>Klinik Değişim & Yerel AI Beslenme Motoru</Text>
         <Text style={styles.footerCredits}>Bertan Beyal • Bitirme Tezi Projesi</Text>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 };
 
@@ -1450,6 +1321,12 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     editProfileButtonText: {
       ...Typography.captionBold,
       color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    sectionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.xs + 2,
+      marginBottom: Spacing.sm,
     },
     sectionTitle: {
       ...Typography.h3,

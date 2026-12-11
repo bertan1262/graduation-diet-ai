@@ -25,7 +25,16 @@ export type AppIconName =
   | 'alert'
   | 'layers'
   | 'leaf'
-  | 'x';
+  | 'x'
+  | 'edit'
+  | 'refresh'
+  | 'wifi'
+  | 'server'
+  | 'chevronDown'
+  | 'chevronRight'
+  | 'target'
+  | 'utensils'
+  | 'info';
 
 export interface AppIconProps {
   name: AppIconName;
@@ -286,6 +295,85 @@ export const AppIcon: React.FC<AppIconProps> = ({
           <>
             <Line x1={18} y1={6} x2={6} y2={18} {...strokeProps} />
             <Line x1={6} y1={6} x2={18} y2={18} {...strokeProps} />
+          </>
+        );
+
+      case 'edit':
+        return (
+          <>
+            <Path d="M12 20h9" {...strokeProps} />
+            <Path
+              d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"
+              {...strokeProps}
+            />
+          </>
+        );
+
+      case 'refresh':
+        return (
+          <>
+            <Polyline points="23 4 23 10 17 10" {...strokeProps} />
+            <Polyline points="1 20 1 14 7 14" {...strokeProps} />
+            <Path
+              d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"
+              {...strokeProps}
+            />
+          </>
+        );
+
+      case 'wifi':
+        return (
+          <>
+            <Path d="M5 12.55a11 11 0 0 1 14.08 0" {...strokeProps} />
+            <Path d="M1.42 9a16 16 0 0 1 21.16 0" {...strokeProps} />
+            <Path d="M8.53 16.11a6 6 0 0 1 6.95 0" {...strokeProps} />
+            <Line x1={12} y1={20} x2={12.01} y2={20} {...strokeProps} />
+          </>
+        );
+
+      case 'server':
+        return (
+          <>
+            <Rect x={2} y={2} width={20} height={8} rx={2} {...strokeProps} />
+            <Rect x={2} y={14} width={20} height={8} rx={2} {...strokeProps} />
+            <Line x1={6} y1={6} x2={6.01} y2={6} {...strokeProps} />
+            <Line x1={6} y1={18} x2={6.01} y2={18} {...strokeProps} />
+          </>
+        );
+
+      case 'chevronDown':
+        return <Polyline points="6 9 12 15 18 9" {...strokeProps} />;
+
+      case 'chevronRight':
+        return <Polyline points="9 18 15 12 9 6" {...strokeProps} />;
+
+      case 'target':
+        return (
+          <>
+            <Circle cx={12} cy={12} r={10} {...strokeProps} />
+            <Circle cx={12} cy={12} r={6} {...strokeProps} />
+            <Circle cx={12} cy={12} r={2} {...strokeProps} />
+          </>
+        );
+
+      case 'utensils':
+        return (
+          <>
+            <Path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" {...strokeProps} />
+            <Line x1={7} y1={2} x2={7} y2={22} {...strokeProps} />
+            <Path
+              d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3zm0 0v7"
+              {...strokeProps}
+            />
+          </>
+        );
+
+      case 'info':
+        return (
+          <>
+            <Circle cx={12} cy={12} r={10} {...strokeProps} />
+            <Line x1={12} y1={16} x2={12} y2={12} {...strokeProps} />
+            <Line x1={12} y1={8} x2={12.01} y2={8} {...strokeProps} />
           </>
         );
     }

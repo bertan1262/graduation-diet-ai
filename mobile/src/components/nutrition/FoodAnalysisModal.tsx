@@ -12,14 +12,24 @@ import {
 } from 'react-native';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
-import { FoodItemDetection, IngredientEstimate, MealType } from '../../types';
+import {
+  DietPlan,
+  DietPlanSlot,
+  DietPlanSlotId,
+  FoodItemDetection,
+  IngredientEstimate,
+  MealType,
+} from '../../types';
 import { MOCK_DETECTED_MEAL } from '../../constants/mockData';
 import { useDietStore } from '../../store/useDietStore';
 import { apiService } from '../../services/api';
 import { PortionSlider } from './PortionSlider';
 import { IngredientsBreakdownBox } from './IngredientsBreakdownBox';
-import { AppIcon } from '../common/AppIcon';
+import { AppIcon, AppIconName } from '../common/AppIcon';
 import { matchUserAllergens } from '../../utils/allergenMatcher';
+import { SLOT_TO_MEAL_TYPE } from '../../utils/dietPlanEngine';
+import { getHighlightedSlotId } from '../plan/planUtils';
+import { getLocalIsoDate } from '../../utils/dateUtils';
 
 export interface LoggedMealPayload {
   name: string;
@@ -45,30 +55,117 @@ interface FoodAnalysisModalProps {
   detectedFoods?: FoodItemDetection[];
   onClose: () => void;
   onConfirm?: (loggedData: LoggedMealPayload) => void;
+  onAskDietitian?: () => void;
 }
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-const MEAL_OPTIONS: { type: MealType; label: string; icon: string }[] = [
-  { type: 'breakfast', label: 'Kahvaltı', icon: '🍳' },
-  { type: 'lunch', label: 'Öğle', icon: '☀️' },
-  { type: 'dinner', label: 'Akşam', icon: '🌙' },
-  { type: 'snack', label: 'Ara Öğün', icon: '🍎' },
+const MEAL_OPTIONS: { type: MealType; label: string; iconName: AppIconName }[] = [
+  { type: 'breakfast', label: 'Kahvaltı', iconName: 'sun' },
+  { type: 'lunch', label: 'Öğle', iconName: 'utensils' },
+  { type: 'dinner', label: 'Akşam', iconName: 'moon' },
+  { type: 'snack', label: 'Ara Öğün', iconName: 'leaf' },
 ];
 
-const ALTERNATIVE_DISAMBIGUATIONS: {
+interface AlternativeFoodChoice {
   name: string;
   grams: number;
   calories: number;
   protein: number;
   carbs: number;
   fat: number;
-}[] = [
-  { name: 'Izgara Tavuk Göğsü', grams: 180, calories: 297, protein: 55.8, carbs: 0, fat: 6.5 },
-  { name: 'Fırında Hindi Bonfile', grams: 180, calories: 260, protein: 52.0, carbs: 0, fat: 4.8 },
-  { name: 'Fırın Somon Fileto', grams: 180, calories: 340, protein: 38.0, carbs: 0, fat: 20.0 },
-  { name: 'Izgara Hellim & Sebze', grams: 180, calories: 310, protein: 24.0, carbs: 8, fat: 21.0 },
-];
+}
+
+type DisambiguationCategory = 'protein' | 'breakfast' | 'salad' | 'grain_soup' | 'snack';
+
+const DISAMBIGUATION_POOLS: Record<DisambiguationCategory, AlternativeFoodChoice[]> = {
+  protein: [
+    { name: 'Izgara Tavuk Göğsü', grams: 180, calories: 297, protein: 55.8, carbs: 0, fat: 6.5 },
+    { name: 'Izgara Dana Köfte', grams: 160, calories: 336, protein: 30.0, carbs: 6, fat: 21.0 },
+    { name: 'Fırın Somon Fileto', grams: 180, calories: 340, protein: 38.0, carbs: 0, fat: 20.0 },
+    { name: 'Fırında Hindi Bonfile', grams: 180, calories: 260, protein: 52.0, carbs: 0, fat: 4.8 },
+    { name: 'Izgara Hellim & Sebze', grams: 180, calories: 310, protein: 24.0, carbs: 8, fat: 21.0 },
+  ],
+  breakfast: [
+    { name: 'Haşlanmış Yumurta & Beyaz Peynir', grams: 160, calories: 255, protein: 19.0, carbs: 2, fat: 18.5 },
+    { name: 'Sebzeli Menemen', grams: 220, calories: 270, protein: 15.0, carbs: 11, fat: 18.0 },
+    { name: 'Yulaf Lapası & Meyve', grams: 240, calories: 290, protein: 11.0, carbs: 46, fat: 6.5 },
+    { name: 'Kaşarlı Tam Buğday Tost', grams: 150, calories: 345, protein: 16.0, carbs: 36, fat: 14.5 },
+    { name: 'Lor Peynirli Omlet', grams: 180, calories: 265, protein: 23.0, carbs: 3, fat: 17.5 },
+  ],
+  salad: [
+    { name: 'Akdeniz Yeşil Salata', grams: 180, calories: 120, protein: 3.5, carbs: 10, fat: 7.5 },
+    { name: 'Kinoa & Mevsim Salatası', grams: 180, calories: 210, protein: 6.5, carbs: 30, fat: 7.0 },
+    { name: 'Çoban Salata (Zeytinyağlı)', grams: 200, calories: 135, protein: 2.8, carbs: 11, fat: 9.0 },
+    { name: 'Zeytinyağlı Sebze Yemeği', grams: 220, calories: 190, protein: 5.0, carbs: 18, fat: 11.0 },
+    { name: 'Cacık / Semizotu Yoğurtlama', grams: 180, calories: 115, protein: 6.5, carbs: 8, fat: 6.0 },
+  ],
+  grain_soup: [
+    { name: 'Mercimek Çorbası', grams: 250, calories: 175, protein: 9.5, carbs: 26, fat: 3.5 },
+    { name: 'Bulgur Pilavı', grams: 160, calories: 215, protein: 6.2, carbs: 37, fat: 4.5 },
+    { name: 'Pirinç Pilavı', grams: 160, calories: 245, protein: 4.2, carbs: 43, fat: 6.0 },
+    { name: 'Tam Buğday Makarna', grams: 180, calories: 260, protein: 9.5, carbs: 48, fat: 3.2 },
+    { name: 'Ezogelin / Sebze Çorbası', grams: 250, calories: 165, protein: 7.0, carbs: 25, fat: 3.8 },
+  ],
+  snack: [
+    { name: 'Süzme Yoğurt & Meyve', grams: 170, calories: 165, protein: 10.5, carbs: 18, fat: 5.5 },
+    { name: 'Çiğ Karışık Kuruyemiş', grams: 35, calories: 210, protein: 6.5, carbs: 7, fat: 18.0 },
+    { name: 'Mevsim Meyvesi Tabağı', grams: 160, calories: 95, protein: 1.2, carbs: 23, fat: 0.4 },
+    { name: 'Sade Kefir (1 Bardak)', grams: 200, calories: 115, protein: 6.8, carbs: 9, fat: 5.5 },
+    { name: 'Tam Tahıllı Galeta & Peynir', grams: 80, calories: 195, protein: 9.5, carbs: 22, fat: 7.5 },
+  ],
+};
+
+function getDefaultMealType(
+  plan: DietPlan | null,
+  todayCompletions: Partial<Record<DietPlanSlotId, string>>,
+  now: Date
+): MealType {
+  const highlighted = getHighlightedSlotId(plan, todayCompletions, now);
+  if (highlighted) {
+    return SLOT_TO_MEAL_TYPE[highlighted];
+  }
+  const hour = now.getHours();
+  if (hour < 11) return 'breakfast';
+  if (hour >= 11 && hour <= 15) return 'lunch';
+  if (hour >= 17 && hour <= 21) return 'dinner';
+  return 'snack';
+}
+
+function getContextualAlternatives(
+  item: EditablePlateItem | undefined,
+  mealType: MealType
+): AlternativeFoodChoice[] {
+  const nameLower = (item?.foodName || '').toLocaleLowerCase('tr-TR');
+  let category: DisambiguationCategory;
+
+  if (/(yumurta|omlet|menemen|peynir|yulaf|simit|tost|börek|kahvaltı|zeytin|pankek)/.test(nameLower)) {
+    category = 'breakfast';
+  } else if (/(salata|roka|yeşillik|marul|sebze|kabak|fasulye|brokoli|enginar|cacık)/.test(nameLower)) {
+    category = 'salad';
+  } else if (/(çorba|mercimek|pilav|bulgur|pirinç|makarna|ekmek|patates|börek|mantı|kinoa)/.test(nameLower)) {
+    category = 'grain_soup';
+  } else if (/(yoğurt|kefir|meyve|elma|muz|badem|ceviz|fındık|kuruyemiş|bar|hurma|çilek)/.test(nameLower)) {
+    category = 'snack';
+  } else if (/(tavuk|hindi|köfte|dana|et|somon|balık|levrek|ton|biftek|bonfile|kebab|kebap|hellim)/.test(nameLower)) {
+    category = 'protein';
+  } else if (item) {
+    const pCal = item.baseProtein * 4;
+    const cCal = item.baseCarbs * 4;
+    if (mealType === 'breakfast') category = 'breakfast';
+    else if (mealType === 'snack' || item.baseCalories <= 210) category = 'snack';
+    else if (pCal >= cCal * 1.1) category = 'protein';
+    else category = 'grain_soup';
+  } else {
+    category = mealType === 'breakfast' ? 'breakfast' : mealType === 'snack' ? 'snack' : 'protein';
+  }
+
+  const pool = DISAMBIGUATION_POOLS[category];
+  const filtered = pool.filter(
+    (alt) => alt.name.toLocaleLowerCase('tr-TR') !== nameLower
+  );
+  return (filtered.length >= 4 ? filtered : pool).slice(0, 4);
+}
 
 interface EditablePlateItem {
   id: string;
@@ -181,14 +278,30 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
   detectedFoods,
   onClose,
   onConfirm,
+  onAskDietitian,
 }) => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const useMockData = useDietStore((state) => state.useMockData);
+  const activeDietPlan = useDietStore((state) => state.activeDietPlan);
+  const planCompletions = useDietStore((state) => state.planCompletions);
+  const linkMealToPlanSlot = useDietStore((state) => state.linkMealToPlanSlot);
+  const setPendingChatPrompt = useDietStore((state) => state.setPendingChatPrompt);
+  const getDailySummary = useDietStore((state) => state.getDailySummary);
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
   const addMeal = useDietStore((state) => state.addMeal);
   const updateMeal = useDietStore((state) => state.updateMeal);
-  const [selectedMealType, setSelectedMealType] = useState<MealType>('lunch');
+
+  const todayKey = getLocalIsoDate();
+  const todayCompletions = useMemo(
+    () => planCompletions[todayKey] ?? {},
+    [planCompletions, todayKey]
+  );
+
+  const [selectedMealType, setSelectedMealType] = useState<MealType>(() =>
+    getDefaultMealType(activeDietPlan, todayCompletions, new Date())
+  );
+  const [markMatchingSlotDone, setMarkMatchingSlotDone] = useState<boolean>(true);
   const [isSaved, setIsSaved] = useState(false);
   const [activeItemIndex, setActiveItemIndex] = useState(0);
   const [showDisambiguation, setShowDisambiguation] = useState(false);
@@ -211,11 +324,38 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
       setShowDisambiguation(false);
       setHasExtraSauce(false);
       setActiveItemIndex(0);
+      setMarkMatchingSlotDone(true);
+      setSelectedMealType(getDefaultMealType(activeDietPlan, todayCompletions, new Date()));
       setPlateItems(buildInitialPlateItems(detectedFood, detectedFoods, useMockData));
     }
   }
 
   const activeItem = plateItems[activeItemIndex] || plateItems[0];
+  const contextualAlternatives = useMemo(
+    () => getContextualAlternatives(activeItem, selectedMealType),
+    [activeItem, selectedMealType]
+  );
+
+  // Find best matching slot in activeDietPlan for selectedMealType
+  const matchingPlanSlot: DietPlanSlot | null = useMemo(() => {
+    if (!activeDietPlan || !activeDietPlan.slots.length) return null;
+    const sameCategory = activeDietPlan.slots.filter(
+      (slot) => SLOT_TO_MEAL_TYPE[slot.slotId] === selectedMealType
+    );
+    if (sameCategory.length === 0) return null;
+
+    const highlightedId = getHighlightedSlotId(activeDietPlan, todayCompletions, new Date());
+    const highlightedMatch = sameCategory.find((s) => s.slotId === highlightedId);
+    if (highlightedMatch) return highlightedMatch;
+
+    const firstUndone = sameCategory.find((s) => !todayCompletions[s.slotId]);
+    return firstUndone ?? sameCategory[0];
+  }, [activeDietPlan, selectedMealType, todayCompletions]);
+
+  const isMatchingSlotAlreadyDone = Boolean(
+    matchingPlanSlot && todayCompletions[matchingPlanSlot.slotId]
+  );
+  const dailySummary = getDailySummary();
 
   // Update current grams for the selected item on the plate
   const handleUpdateItemGrams = (newGrams: number) => {
@@ -232,7 +372,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
   };
 
   // Swap active item name, base nutrition & default portion grams with an alternative choice
-  const handleSelectAlternative = (alt: (typeof ALTERNATIVE_DISAMBIGUATIONS)[0]) => {
+  const handleSelectAlternative = (alt: AlternativeFoodChoice) => {
     const targetGrams = alt.grams ?? 180;
     setPlateItems((prev) => {
       const updated = [...prev];
@@ -328,6 +468,9 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
     };
 
     const createdMeal = addMeal(mealPayload);
+    if (activeDietPlan && matchingPlanSlot && markMatchingSlotDone && createdMeal?.id) {
+      linkMealToPlanSlot(matchingPlanSlot.slotId, createdMeal.id);
+    }
     apiService
       .createMealLog(mealPayload)
       .then((res) => {
@@ -347,6 +490,23 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
         onClose();
       }, 700);
     }
+  };
+
+  const handleAskDietitianAboutPlate = () => {
+    const plateTitle =
+      (plateName && plateName.trim()) || plateItems.map((p) => p.foodName).join(' + ');
+    const mealLabel =
+      MEAL_OPTIONS.find((opt) => opt.type === selectedMealType)?.label ?? 'öğün';
+    const slotContext = matchingPlanSlot
+      ? ` Planımdaki ${matchingPlanSlot.label} hedefi ${Math.round(
+          matchingPlanSlot.targetKcal
+        )} kcal.`
+      : '';
+    const prompt = `Tabağımda ${plateTitle} (${totalPlateGrams}g, ${totalPlateCalories} kcal; Protein ${totalPlateProtein}g, Karb ${totalPlateCarbs}g, Yağ ${totalPlateFat}g) var. Bunu ${mealLabel} öğünü olarak değerlendirip kalan günlük bütçeme (${dailySummary.remainingCalories} kcal) göre yorumlar mısın?${slotContext}`;
+
+    setPendingChatPrompt(prompt);
+    onClose();
+    onAskDietitian?.();
   };
 
   if (!activeItem) {
@@ -625,7 +785,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                     Emin olamadık; tabağınızdaki hangisi?
                   </Text>
                   <View style={styles.altButtonsCol}>
-                    {ALTERNATIVE_DISAMBIGUATIONS.map((alt) => (
+                    {contextualAlternatives.map((alt) => (
                       <TouchableOpacity
                         key={alt.name}
                         style={styles.altChoiceButton}
@@ -697,7 +857,7 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                       },
                     ]}
                   >
-                    <Text style={[styles.macroPillText, { color: theme.calories }]}>
+                    <Text style={[styles.macroPillText, { color: isDarkMode ? '#FCD34D' : '#B45309' }]}>
                       Karb
                     </Text>
                   </View>
@@ -804,7 +964,20 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                       onPress={() => setSelectedMealType(opt.type)}
                       activeOpacity={0.7}
                     >
-                      <Text style={styles.mealOptionIcon}>{opt.icon}</Text>
+                      <View style={styles.mealOptionIconWrap}>
+                        <AppIcon
+                          name={opt.iconName}
+                          size={17}
+                          color={
+                            isSelected
+                              ? isDarkMode
+                                ? theme.primary
+                                : Colors.primaryDark
+                              : theme.textMuted
+                          }
+                          strokeWidth={2.1}
+                        />
+                      </View>
                       <Text
                         style={[
                           styles.mealOptionLabel,
@@ -819,7 +992,106 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
               </View>
             </View>
 
-            {/* CTA Button */}
+            {/* Plan & Remaining Budget Fit Banner */}
+            {activeDietPlan && (
+              (() => {
+                const slotTarget = matchingPlanSlot ? Math.round(matchingPlanSlot.targetKcal) : null;
+                const slotDiff = slotTarget !== null ? totalPlateCalories - slotTarget : null;
+                const remainingBefore = dailySummary.remainingCalories;
+                const remainingAfter = remainingBefore - totalPlateCalories;
+                const isOverBudget = remainingAfter < 0;
+                const isOverSlot = slotTarget !== null && totalPlateCalories > slotTarget * 1.2;
+                const toneColor =
+                  isOverBudget || isOverSlot
+                    ? isDarkMode
+                      ? '#FCA5A5'
+                      : Colors.danger
+                    : slotTarget !== null && totalPlateCalories > slotTarget * 1.05
+                    ? isDarkMode
+                      ? '#FCD34D'
+                      : '#B45309'
+                    : isDarkMode
+                    ? '#6EE7B7'
+                    : Colors.primaryDark;
+                const toneBg =
+                  isOverBudget || isOverSlot
+                    ? isDarkMode
+                      ? 'rgba(239, 68, 68, 0.14)'
+                      : '#FEF2F2'
+                    : slotTarget !== null && totalPlateCalories > slotTarget * 1.05
+                    ? isDarkMode
+                      ? 'rgba(245, 158, 11, 0.14)'
+                      : '#FFFBEB'
+                    : isDarkMode
+                    ? 'rgba(16, 185, 129, 0.14)'
+                    : '#ECFDF5';
+                const toneBorder =
+                  isOverBudget || isOverSlot
+                    ? isDarkMode
+                      ? 'rgba(239, 68, 68, 0.35)'
+                      : '#FECACA'
+                    : slotTarget !== null && totalPlateCalories > slotTarget * 1.05
+                    ? isDarkMode
+                      ? 'rgba(245, 158, 11, 0.35)'
+                      : '#FDE68A'
+                    : isDarkMode
+                    ? 'rgba(16, 185, 129, 0.35)'
+                    : '#A7F3D0';
+
+                return (
+                  <View
+                    style={[
+                      styles.planFitCard,
+                      { backgroundColor: toneBg, borderColor: toneBorder },
+                    ]}
+                  >
+                    <View style={styles.planFitHeader}>
+                      <AppIcon name="target" size={14} color={toneColor} strokeWidth={2.2} />
+                      <Text style={[styles.planFitTitle, { color: toneColor }]}>
+                        Plan & Kalan Bütçe Uyumu
+                      </Text>
+                    </View>
+
+                    {matchingPlanSlot && slotTarget !== null && slotDiff !== null && (
+                      <Text style={styles.planFitLine}>
+                        {matchingPlanSlot.label} hedefi: {slotTarget} kcal • Bu tabak:{' '}
+                        {totalPlateCalories} kcal (
+                        {slotDiff > 0 ? `+${slotDiff}` : slotDiff === 0 ? 'Tam' : `${slotDiff}`}{' '}
+                        kcal)
+                      </Text>
+                    )}
+
+                    <Text style={styles.planFitLine}>
+                      {isOverBudget
+                        ? `Günlük kalan bütçeyi ${Math.abs(remainingAfter)} kcal aşıyor (Kalan: ${remainingBefore} kcal)`
+                        : `Kalan günlük bütçe: ${remainingBefore} → ${remainingAfter} kcal`}
+                    </Text>
+
+                    {matchingPlanSlot && (
+                      <View style={styles.planLinkToggleRow}>
+                        <View style={{ flex: 1, paddingRight: Spacing.sm }}>
+                          <Text style={styles.planLinkToggleTitle}>
+                            Eşleşen plan öğününü tamamlandı işaretle
+                          </Text>
+                          <Text style={styles.planLinkToggleSub}>
+                            {matchingPlanSlot.label} ({matchingPlanSlot.time})
+                            {isMatchingSlotAlreadyDone ? ' • Zaten tamamlandı' : ''}
+                          </Text>
+                        </View>
+                        <Switch
+                          value={markMatchingSlotDone}
+                          onValueChange={setMarkMatchingSlotDone}
+                          trackColor={{ false: theme.border, true: theme.primaryLight }}
+                          thumbColor={markMatchingSlotDone ? theme.primary : '#f4f3f4'}
+                        />
+                      </View>
+                    )}
+                  </View>
+                );
+              })()
+            )}
+
+            {/* Primary Save CTA Button */}
             <TouchableOpacity
               style={[styles.confirmButton, isSaved && styles.confirmButtonSuccess]}
               onPress={handleSaveMeal}
@@ -831,6 +1103,21 @@ export const FoodAnalysisModal: React.FC<FoodAnalysisModalProps> = ({
                   ? '✓ Günlüğe Kaydedildi!'
                   : `Tüm Tabağı Kaydet (${totalPlateCalories} kcal)`}
               </Text>
+            </TouchableOpacity>
+
+            {/* Ask Dietitian CTA Button */}
+            <TouchableOpacity
+              style={styles.askDietitianButton}
+              onPress={handleAskDietitianAboutPlate}
+              activeOpacity={0.8}
+            >
+              <AppIcon
+                name="chat"
+                size={16}
+                color={isDarkMode ? theme.primary : Colors.primaryDark}
+                strokeWidth={2.2}
+              />
+              <Text style={styles.askDietitianButtonText}>Bu Tabağı Danışmana Sor</Text>
             </TouchableOpacity>
           </ScrollView>
         </View>
@@ -1311,9 +1598,8 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryLight,
       borderColor: theme.primary,
     },
-    mealOptionIcon: {
-      fontSize: 18,
-      marginBottom: 2,
+    mealOptionIconWrap: {
+      marginBottom: 4,
     },
     mealOptionLabel: {
       ...Typography.tiny,
@@ -1324,13 +1610,56 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: isDarkMode ? theme.primary : Colors.primaryDark,
       fontWeight: '700',
     },
+    planFitCard: {
+      borderRadius: BorderRadius.lg,
+      borderWidth: 1,
+      padding: Spacing.md,
+      marginBottom: Spacing.md,
+      gap: 4,
+    },
+    planFitHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginBottom: 2,
+    },
+    planFitTitle: {
+      ...Typography.captionBold,
+      fontSize: 12,
+    },
+    planFitLine: {
+      ...Typography.tiny,
+      fontSize: 12,
+      color: theme.textSecondary,
+      lineHeight: 17,
+    },
+    planLinkToggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: Spacing.sm,
+      paddingTop: Spacing.sm,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+    },
+    planLinkToggleTitle: {
+      ...Typography.captionBold,
+      fontSize: 12,
+      color: theme.textPrimary,
+    },
+    planLinkToggleSub: {
+      ...Typography.tiny,
+      fontSize: 11,
+      color: theme.textMuted,
+      marginTop: 1,
+    },
     confirmButton: {
       backgroundColor: theme.primary,
       paddingVertical: Spacing.md,
       borderRadius: BorderRadius.lg,
       alignItems: 'center',
       marginTop: Spacing.xs,
-      marginBottom: Spacing.md,
+      marginBottom: Spacing.sm,
       ...Shadows.card,
     },
     confirmButtonSuccess: {
@@ -1340,5 +1669,22 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       ...Typography.bodyBold,
       color: Colors.textInverse,
       fontSize: 16,
+    },
+    askDietitianButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 7,
+      paddingVertical: Spacing.sm + 4,
+      borderRadius: BorderRadius.lg,
+      backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryMuted,
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.4)' : '#A7F3D0',
+      marginBottom: Spacing.md,
+    },
+    askDietitianButtonText: {
+      ...Typography.captionBold,
+      fontSize: 14,
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
   });

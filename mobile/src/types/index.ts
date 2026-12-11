@@ -24,6 +24,7 @@ export interface FoodItemDetection {
   portionGrams: number;
   confidenceScore: number;
   nutrition: NutritionalInfo;
+  nutritionSource?: string;
   allergens?: string[];
   ingredients?: IngredientEstimate[] | null;
   pinPosition?: { topPercent: number; leftPercent: number };
@@ -72,12 +73,29 @@ export interface SuggestedMealAction {
 }
 
 export interface PendingMealAnalysis {
-  status: 'idle' | 'analyzing' | 'ready' | 'error';
+  status: 'idle' | 'analyzing' | 'ready' | 'failed';
   imageUri?: string;
   startedAt?: number;
   plateName?: string | null;
   detectedFood?: FoodItemDetection;
   detectedFoods?: FoodItemDetection[];
+  errorMessage?: string;
+}
+
+export interface SystemHealthStatus {
+  reachable: boolean;
+  checkedAt: string;
+  latencyMs: number;
+  aiServiceReachable: boolean;
+  llmServerReachable: boolean;
+  hasLoadedModel: boolean;
+  loadedModels: string[];
+  activeChatModel: string | null;
+  activeVisionModel: string | null;
+  baseApiUrl: string | null;
+  chatStore: string | null;
+  aiMockFallback: boolean;
+  errorMessage?: string | null;
 }
 
 export interface CustomRecipeIngredient {
@@ -222,6 +240,66 @@ export interface UserProfile {
   mainObstacles?: string[];
 }
 
+export type DietPlanSlotId =
+  | 'breakfast'
+  | 'snack1'
+  | 'lunch'
+  | 'snack2'
+  | 'dinner'
+  | 'snack3';
+
+export interface DietPlanExchange {
+  foodId: string;
+  label: string;
+  portions: number;
+}
+
+export interface DietPlanSlot {
+  slotId: DietPlanSlotId;
+  label: string;
+  time: string;
+  targetKcal: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  exchanges: DietPlanExchange[];
+  instructions: string[];
+}
+
+export type PlanIntensity = 'light' | 'moderate' | 'aggressive';
+export type PlanProteinLevel = 'standard' | 'high' | 'extra_high';
+
+export interface DietPlan {
+  id: string;
+  createdAt: string;
+  title: string;
+  targetKcal: number;
+  presetKcal: number;
+  summary: string;
+  tips: string[];
+  styleNote?: string | null;
+  intensity?: PlanIntensity;
+  proteinLevel?: PlanProteinLevel;
+  slots: DietPlanSlot[];
+  aiAvailable: boolean;
+  model: string;
+}
+
+export interface ActivePlanChatContextSlot {
+  slotId: DietPlanSlotId;
+  label: string;
+  time: string;
+  instructions: string[];
+  targetKcal: number;
+  done: boolean;
+}
+
+export interface ActivePlanChatContext {
+  title: string;
+  targetKcal: number;
+  slots: ActivePlanChatContextSlot[];
+}
+
 export interface UserDietContext {
   targetCalories: number;
   consumedCalories: number;
@@ -239,6 +317,13 @@ export interface UserDietContext {
   targetWeightKg?: number;
   bmr: number;
   recentMealNames?: string[];
+  activePlan?: ActivePlanChatContext;
+}
+
+export interface PlanSwapAction {
+  slotId: DietPlanSlotId;
+  instructions: string[];
+  reason?: string;
 }
 
 export interface ChatMessage {
@@ -249,6 +334,9 @@ export interface ChatMessage {
   isMedicalWarning?: boolean;
   safety_flag_triggered?: boolean;
   suggestedMeal?: SuggestedMealAction;
+  suggestedMealAdded?: boolean;
+  planSwap?: PlanSwapAction;
+  planSwapApplied?: boolean;
 }
 
 export interface MealPlanDay {

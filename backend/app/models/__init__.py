@@ -11,6 +11,7 @@ from app.models.database import (
 )
 from app.models.user import User, UserProfile
 from app.models.nutrition import MealLog, MealFoodItem
+from app.models.diet_plan import DietPlanRecord
 from app.models.chat_log import ChatLogDocument
 
 __all__ = [
@@ -27,5 +28,6 @@ __all__ = [
     "UserProfile",
     "MealLog",
     "MealFoodItem",
+    "DietPlanRecord",
     "ChatLogDocument",
 ]

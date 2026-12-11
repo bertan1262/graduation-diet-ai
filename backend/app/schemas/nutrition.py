@@ -24,6 +24,7 @@ class FoodItemDetection(BaseModel):
     nutrition: NutritionalInfo
     allergens: Optional[List[str]] = None
     ingredients: Optional[List[IngredientEstimate]] = None
+    nutritionSource: Optional[str] = None
 
 
 # ~10 MB decoded image is plenty for a phone photo; protects the API from huge payloads.

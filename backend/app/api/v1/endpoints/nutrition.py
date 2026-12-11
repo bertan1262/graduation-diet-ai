@@ -134,6 +134,8 @@ def map_detection_to_response(data: Dict[str, Any], disclaimer: str = PHOTO_DISC
         if not isinstance(name, str) or not name.strip():
             continue
         allergens = item.get("allergens")
+        raw_source = item.get("nutrition_source") or item.get("nutritionSource")
+        nutrition_source = str(raw_source).strip() if isinstance(raw_source, str) and raw_source.strip() else None
         foods.append(
             FoodItemDetection(
                 id=f"f-{index + 1}",
@@ -149,6 +151,7 @@ def map_detection_to_response(data: Dict[str, Any], disclaimer: str = PHOTO_DISC
                 ),
                 allergens=[str(a) for a in allergens] if isinstance(allergens, list) else None,
                 ingredients=_map_ingredients(item.get("ingredients")),
+                nutritionSource=nutrition_source,
             )
         )
 
@@ -200,7 +203,7 @@ async def analyze_photo(payload: PhotoAnalysisRequest, request: Request):
         if not settings.AI_MOCK_FALLBACK:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI service is currently unavailable",
+                detail=ai_client.format_ai_service_error_tr(exc),
             )
         return map_detection_to_response(
             DEMO_DETECTION,

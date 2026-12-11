@@ -13,7 +13,15 @@ import {
   DayPlan,
   MealRecipe,
   MealType,
+  DietPlan,
+  DietPlanSlotId,
+  PlanIntensity,
+  PlanProteinLevel,
+  PlanSwapAction,
+  SystemHealthStatus,
 } from '../types';
+import { apiService, normalizeApiBaseUrl } from '../services/api';
+import { computeAutoTargetKcal, SLOT_TO_MEAL_TYPE } from '../utils/dietPlanEngine';
 import {
   DEFAULT_USER_PROFILE,
   INITIAL_TODAY_MEALS,
@@ -62,6 +70,21 @@ interface DietStoreState {
   dailyHistory: Record<string, DailyAnalyticsRecord>;
   customWeekPlan: DayPlan[] | null;
 
+  // Daily Clinical Diet Plan state
+  activeDietPlan: DietPlan | null;
+  dietPlanStatus: 'idle' | 'generating' | 'error';
+  regeneratingSlotId: DietPlanSlotId | null;
+  planCompletions: Record<string, Partial<Record<DietPlanSlotId, string>>>;
+  pendingChatPrompt: string | null;
+  preferredPlanIntensity: PlanIntensity;
+  preferredPlanProteinLevel: PlanProteinLevel;
+
+  // Server & Auth Runtime Diagnostics
+  customApiBaseUrl: string | null;
+  systemHealth: SystemHealthStatus | null;
+  isCheckingHealth: boolean;
+  authRevision: number;
+
   // Actions
   addMeal: (meal: Omit<LoggedMealItem, 'id' | 'loggedAt'>) => LoggedMealItem;
   updateMeal: (id: string, updatedFields: Partial<LoggedMealItem>) => void;
@@ -76,7 +99,7 @@ interface DietStoreState {
   setDarkMode: (enabled: boolean) => void;
   setHasHydrated: (state: boolean) => void;
   setHasCompletedOnboarding: (completed: boolean) => void;
-  startFreshUserSession: () => void;
+  startFreshUserSession: (opts?: { preserveDietPlan?: boolean }) => void;
   checkAndRollOverDay: () => void;
   addChatMessage: (message: ChatMessage) => void;
   updateChatMessage: (id: string, patch: Partial<ChatMessage>) => void;
@@ -84,6 +107,27 @@ interface DietStoreState {
   clearChatMessages: () => void;
   setCustomWeekPlan: (plan: DayPlan[]) => void;
   updateDayMeal: (dayIndex: number, mealType: MealType, meal: MealRecipe) => void;
+
+  // Daily Clinical Diet Plan actions
+  generateDietPlan: (opts?: {
+    targetKcal?: number;
+    intensity?: PlanIntensity;
+    proteinLevel?: PlanProteinLevel;
+    styleNote?: string;
+  }) => Promise<void>;
+  regeneratePlanSlot: (slotId: DietPlanSlotId, styleNote?: string) => Promise<void>;
+  markSlotEaten: (slotId: DietPlanSlotId) => void;
+  unmarkSlotEaten: (slotId: DietPlanSlotId) => void;
+  linkMealToPlanSlot: (slotId: DietPlanSlotId, mealId: string) => void;
+  applyChatPlanSwap: (swap: PlanSwapAction, messageId?: string) => Promise<boolean>;
+  markSuggestedMealAdded: (messageId: string) => void;
+  setPendingChatPrompt: (p: string | null) => void;
+  syncActiveDietPlan: () => Promise<void>;
+
+  // Server & Auth Runtime actions
+  setCustomApiBaseUrl: (url: string | null) => void;
+  refreshSystemHealth: (overrideUrl?: string) => Promise<SystemHealthStatus>;
+  bumpAuthRevision: () => void;
 
   // Phase 3 & 4 Actions (Cal AI Background Analysis, Waistline Recipes, Weight Logs)
   startBackgroundAnalysis: (
@@ -110,6 +154,8 @@ const INITIAL_CHAT_MESSAGES: ChatMessage[] = [
   },
 ];
 
+let latestDietPlanRequestSeq = 0;
+
 export const useDietStore = create<DietStoreState>()(
   persist(
     (set, get) => ({
@@ -129,15 +175,26 @@ export const useDietStore = create<DietStoreState>()(
       chatMessages: INITIAL_CHAT_MESSAGES,
       dailyHistory: {},
       customWeekPlan: null,
+      activeDietPlan: null,
+      dietPlanStatus: 'idle',
+      regeneratingSlotId: null,
+      planCompletions: {},
+      pendingChatPrompt: null,
+      preferredPlanIntensity: 'moderate',
+      preferredPlanProteinLevel: 'standard',
+      customApiBaseUrl: null,
+      systemHealth: null,
+      isCheckingHealth: false,
+      authRevision: 0,
 
       toggleDarkMode: () => set((state) => ({ isDarkMode: !state.isDarkMode })),
       setDarkMode: (enabled) => set({ isDarkMode: enabled }),
       setHasHydrated: (state) => set({ hasHydrated: state }),
       setHasCompletedOnboarding: (completed) => set({ hasCompletedOnboarding: completed }),
       // Clears fabricated demo intake data so a genuinely onboarded user starts clean
-      startFreshUserSession: () => {
+      startFreshUserSession: (opts) => {
         const todayDate = getLocalIsoDate();
-        set({
+        set((state) => ({
           todayMeals: [],
           waterIntakeMl: 0,
           streakDays: 1,
@@ -146,8 +203,12 @@ export const useDietStore = create<DietStoreState>()(
           weeklyWeightLogs: [],
           dailyHistory: {},
           customWeekPlan: null,
+          activeDietPlan: opts?.preserveDietPlan ? state.activeDietPlan : null,
+          dietPlanStatus: opts?.preserveDietPlan ? state.dietPlanStatus : 'idle',
+          planCompletions: {},
+          pendingChatPrompt: null,
           lastActiveDate: todayDate,
-        });
+        }));
       },
       setCustomWeekPlan: (plan) =>
         set({
@@ -266,10 +327,12 @@ export const useDietStore = create<DietStoreState>()(
           chatMessages: messages.length > 0 ? messages : INITIAL_CHAT_MESSAGES,
         }),
 
-      clearChatMessages: () =>
+      clearChatMessages: () => {
+        apiService.resetChatSession();
         set({
           chatMessages: INITIAL_CHAT_MESSAGES,
-        }),
+        });
+      },
 
       addMeal: (newMeal) => {
         get().checkAndRollOverDay();
@@ -317,9 +380,28 @@ export const useDietStore = create<DietStoreState>()(
       },
 
       removeMeal: (id) => {
-        set((state) => ({
-          todayMeals: state.todayMeals.filter((m) => m.id !== id),
-        }));
+        set((state) => {
+          const todayKey = getLocalIsoDate();
+          const todayMap = state.planCompletions?.[todayKey];
+          let nextPlanCompletions = state.planCompletions || {};
+          if (todayMap) {
+            const matchedEntry = (Object.entries(todayMap) as [DietPlanSlotId, string | undefined][]).find(
+              ([, mealId]) => mealId === id
+            );
+            if (matchedEntry) {
+              const updatedDay = { ...todayMap };
+              delete updatedDay[matchedEntry[0]];
+              nextPlanCompletions = {
+                ...nextPlanCompletions,
+                [todayKey]: updatedDay,
+              };
+            }
+          }
+          return {
+            todayMeals: state.todayMeals.filter((m) => m.id !== id),
+            planCompletions: nextPlanCompletions,
+          };
+        });
       },
 
       setTodayMeals: (meals) => {
@@ -350,11 +432,388 @@ export const useDietStore = create<DietStoreState>()(
 
       resetDay: () => {
         const todayDate = getLocalIsoDate();
-        set({
-          todayMeals: [],
-          waterIntakeMl: 0,
-          lastActiveDate: todayDate,
+        set((state) => {
+          const nextCompletions = { ...(state.planCompletions || {}) };
+          delete nextCompletions[todayDate];
+          return {
+            todayMeals: [],
+            waterIntakeMl: 0,
+            lastActiveDate: todayDate,
+            planCompletions: nextCompletions,
+          };
         });
+      },
+
+      setPendingChatPrompt: (p) => {
+        set({ pendingChatPrompt: p });
+      },
+
+      setCustomApiBaseUrl: (url) => {
+        const cleaned =
+          typeof url === 'string' && url.trim().length > 0
+            ? normalizeApiBaseUrl(url.trim())
+            : null;
+        apiService.resetChatSession();
+        set({
+          customApiBaseUrl: cleaned || null,
+          systemHealth: null,
+        });
+      },
+
+      refreshSystemHealth: async (overrideUrl) => {
+        set({ isCheckingHealth: true });
+        try {
+          const health = await apiService.checkSystemHealth(overrideUrl);
+          set({
+            systemHealth: health,
+            isCheckingHealth: false,
+          });
+          return health;
+        } catch (err: any) {
+          const fallbackHealth: SystemHealthStatus = {
+            reachable: false,
+            checkedAt: new Date().toISOString(),
+            latencyMs: 0,
+            aiServiceReachable: false,
+            llmServerReachable: false,
+            hasLoadedModel: false,
+            loadedModels: [],
+            activeChatModel: null,
+            activeVisionModel: null,
+            baseApiUrl: overrideUrl ?? null,
+            chatStore: null,
+            aiMockFallback: false,
+            errorMessage:
+              err instanceof Error && err.message
+                ? err.message
+                : 'Sistem sağlık kontrolü başarısız oldu.',
+          };
+          set({
+            systemHealth: fallbackHealth,
+            isCheckingHealth: false,
+          });
+          return fallbackHealth;
+        }
+      },
+
+      bumpAuthRevision: () => {
+        set((state) => ({ authRevision: (state.authRevision || 0) + 1 }));
+      },
+
+      markSuggestedMealAdded: (messageId) => {
+        set((state) => ({
+          chatMessages: state.chatMessages.map((msg) =>
+            msg.id === messageId ? { ...msg, suggestedMealAdded: true } : msg
+          ),
+        }));
+      },
+
+      linkMealToPlanSlot: (slotId, mealId) => {
+        get().checkAndRollOverDay();
+        const todayKey = getLocalIsoDate();
+        set((state) => ({
+          planCompletions: {
+            ...(state.planCompletions || {}),
+            [todayKey]: {
+              ...(state.planCompletions?.[todayKey] || {}),
+              [slotId]: mealId,
+            },
+          },
+        }));
+      },
+
+      applyChatPlanSwap: async (swap, messageId) => {
+        const currentPlan = get().activeDietPlan;
+        const cleanInstructions = (swap.instructions || [])
+          .map((line) => String(line ?? '').trim())
+          .filter((line) => line.length > 0);
+        if (!currentPlan || cleanInstructions.length === 0) {
+          return false;
+        }
+        const hasSlot = currentPlan.slots.some((s) => s.slotId === swap.slotId);
+        if (!hasSlot) {
+          return false;
+        }
+
+        const todayKey = getLocalIsoDate();
+        if (get().planCompletions?.[todayKey]?.[swap.slotId]) {
+          get().unmarkSlotEaten(swap.slotId);
+        }
+
+        set((state) => {
+          const nextPlan =
+            state.activeDietPlan && state.activeDietPlan.id === currentPlan.id
+              ? {
+                  ...state.activeDietPlan,
+                  slots: state.activeDietPlan.slots.map((slot) =>
+                    slot.slotId === swap.slotId
+                      ? { ...slot, instructions: cleanInstructions }
+                      : slot
+                  ),
+                }
+              : state.activeDietPlan;
+
+          const nextMessages = messageId
+            ? state.chatMessages.map((msg) =>
+                msg.id === messageId ? { ...msg, planSwapApplied: true } : msg
+              )
+            : state.chatMessages;
+
+          return {
+            activeDietPlan: nextPlan,
+            chatMessages: nextMessages,
+          };
+        });
+
+        try {
+          const patchedSlot = await apiService.patchDietPlanSlot(
+            swap.slotId,
+            cleanInstructions,
+            currentPlan.id
+          );
+          if (patchedSlot) {
+            set((state) => {
+              if (!state.activeDietPlan || state.activeDietPlan.id !== currentPlan.id) {
+                return state;
+              }
+              return {
+                activeDietPlan: {
+                  ...state.activeDietPlan,
+                  slots: state.activeDietPlan.slots.map((slot) =>
+                    slot.slotId === swap.slotId ? patchedSlot : slot
+                  ),
+                },
+              };
+            });
+          }
+        } catch {
+          // Local swap already applied; backend sync is best-effort
+        }
+
+        return true;
+      },
+
+      syncActiveDietPlan: async () => {
+        const state = get();
+        if (state.activeDietPlan || state.useMockData || state.dietPlanStatus === 'generating') {
+          return;
+        }
+        try {
+          const remotePlan = await apiService.getActiveDietPlan();
+          if (remotePlan && !get().activeDietPlan && get().dietPlanStatus !== 'generating') {
+            set({ activeDietPlan: remotePlan });
+          }
+        } catch {
+          // Non-blocking sync
+        }
+      },
+
+      generateDietPlan: async (opts) => {
+        const requestSeq = ++latestDietPlanRequestSeq;
+        const { userProfile, preferredPlanIntensity, preferredPlanProteinLevel } = get();
+        const intensity: PlanIntensity = opts?.intensity ?? preferredPlanIntensity ?? 'moderate';
+        const proteinLevel: PlanProteinLevel =
+          opts?.proteinLevel ?? preferredPlanProteinLevel ?? 'standard';
+
+        set({
+          dietPlanStatus: 'generating',
+          preferredPlanIntensity: intensity,
+          preferredPlanProteinLevel: proteinLevel,
+        });
+
+        try {
+          const baseTargetKcal =
+            typeof opts?.targetKcal === 'number' &&
+            Number.isFinite(opts.targetKcal) &&
+            opts.targetKcal > 0
+              ? opts.targetKcal
+              : userProfile.targetCalories && userProfile.targetCalories > 0
+              ? userProfile.targetCalories
+              : 2000;
+          const effectiveTargetKcal = computeAutoTargetKcal(
+            baseTargetKcal,
+            userProfile.dietaryGoal,
+            intensity,
+            userProfile.gender
+          );
+          // Backend and offline engine apply the intensity delta to `targetKcal` when
+          // intensity !== 'moderate', so pass `baseTargetKcal` for light/aggressive to avoid
+          // double-applying the delta while still clamping moderate to clinical bounds.
+          const requestTargetKcal =
+            intensity === 'moderate' ? effectiveTargetKcal : baseTargetKcal;
+
+          const clinicalRisks: Record<string, boolean> = {
+            diabetes: Boolean(userProfile.hasDiabetes),
+            cholesterol: Boolean(userProfile.hasCholesterol),
+            hypertension: Boolean(userProfile.hasHypertension),
+            b12: Boolean(userProfile.hasB12Deficiency),
+            iron: Boolean(userProfile.hasIronDeficiency),
+            magnesium: Boolean(userProfile.hasMagnesiumDeficiency),
+          };
+          const plan = await apiService.generateDietPlan({
+            targetKcal: requestTargetKcal,
+            intensity,
+            proteinLevel,
+            goal: userProfile.dietaryGoal,
+            styleNote: opts?.styleNote,
+            gender: userProfile.gender,
+            age: userProfile.age,
+            clinicalRisks,
+          });
+          if (requestSeq !== latestDietPlanRequestSeq) {
+            return;
+          }
+          const todayKey = getLocalIsoDate();
+          const backendIdsToDelete: number[] = [];
+          set((state) => {
+            const prevTodayMap = state.planCompletions?.[todayKey];
+            const autoLoggedMealIds = new Set(
+              prevTodayMap
+                ? Object.values(prevTodayMap).filter((id): id is string => Boolean(id))
+                : []
+            );
+            const remainingMeals =
+              autoLoggedMealIds.size > 0
+                ? state.todayMeals.filter((meal) => {
+                    if (autoLoggedMealIds.has(meal.id)) {
+                      if (meal.backendMealId) {
+                        backendIdsToDelete.push(meal.backendMealId);
+                      }
+                      return false;
+                    }
+                    return true;
+                  })
+                : state.todayMeals;
+            const nextCompletions = { ...(state.planCompletions || {}) };
+            delete nextCompletions[todayKey];
+            return {
+              activeDietPlan: plan,
+              dietPlanStatus: 'idle',
+              todayMeals: remainingMeals,
+              planCompletions: nextCompletions,
+            };
+          });
+          for (const backendMealId of backendIdsToDelete) {
+            apiService.deleteMealLog(backendMealId).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('[useDietStore] generateDietPlan failed:', err);
+          if (requestSeq === latestDietPlanRequestSeq) {
+            set({ dietPlanStatus: 'error' });
+          }
+        }
+      },
+
+      regeneratePlanSlot: async (slotId, styleNote) => {
+        const currentPlan = get().activeDietPlan;
+        if (!currentPlan) return;
+        set({ regeneratingSlotId: slotId });
+        try {
+          const updatedSlot = await apiService.regenerateDietPlanSlot(
+            currentPlan,
+            slotId,
+            styleNote
+          );
+          const todayKey = getLocalIsoDate();
+          if (get().planCompletions?.[todayKey]?.[slotId]) {
+            get().unmarkSlotEaten(slotId);
+          }
+          set((state) => {
+            if (!state.activeDietPlan || state.activeDietPlan.id !== currentPlan.id) {
+              return state;
+            }
+            return {
+              activeDietPlan: {
+                ...state.activeDietPlan,
+                slots: state.activeDietPlan.slots.map((s) =>
+                  s.slotId === slotId ? updatedSlot : s
+                ),
+              },
+            };
+          });
+        } finally {
+          set({ regeneratingSlotId: null });
+        }
+      },
+
+      markSlotEaten: (slotId) => {
+        get().checkAndRollOverDay();
+        const { activeDietPlan, planCompletions, todayMeals } = get();
+        if (!activeDietPlan) return;
+
+        const todayKey = getLocalIsoDate();
+        const existingMealId = planCompletions?.[todayKey]?.[slotId];
+        if (existingMealId && todayMeals.some((m) => m.id === existingMealId)) {
+          return;
+        }
+
+        const slot = activeDietPlan.slots.find((s) => s.slotId === slotId);
+        if (!slot) return;
+
+        const firstInstr = (slot.instructions[0] || '').trim();
+        const shortInstr =
+          firstInstr.length > 42 ? `${firstInstr.slice(0, 39)}...` : firstInstr;
+        const mealName = shortInstr ? `${slot.label} • ${shortInstr}` : slot.label;
+        const mealType = SLOT_TO_MEAL_TYPE[slotId];
+        const estimatedPortionGrams = Math.max(60, Math.round(slot.targetKcal * 0.65));
+
+        const createdMeal = get().addMeal({
+          name: mealName,
+          portionGrams: estimatedPortionGrams,
+          mealType,
+          calories: Math.round(slot.targetKcal),
+          proteinGrams: Math.round(slot.proteinG * 10) / 10,
+          carbsGrams: Math.round(slot.carbsG * 10) / 10,
+          fatGrams: Math.round(slot.fatG * 10) / 10,
+        });
+
+        set((state) => ({
+          planCompletions: {
+            ...(state.planCompletions || {}),
+            [todayKey]: {
+              ...(state.planCompletions?.[todayKey] || {}),
+              [slotId]: createdMeal.id,
+            },
+          },
+        }));
+
+        apiService
+          .createMealLog(createdMeal)
+          .then((res) => {
+            if (res?.id) {
+              get().updateMeal(createdMeal.id, { backendMealId: res.id });
+            }
+          })
+          .catch(() => {});
+      },
+
+      unmarkSlotEaten: (slotId) => {
+        const todayKey = getLocalIsoDate();
+        const { planCompletions, todayMeals } = get();
+        const mealId = planCompletions?.[todayKey]?.[slotId];
+        const loggedMeal = mealId ? todayMeals.find((m) => m.id === mealId) : undefined;
+        const backendMealId = loggedMeal?.backendMealId;
+
+        if (mealId) {
+          get().removeMeal(mealId);
+        } else {
+          set((state) => {
+            const existingDay = state.planCompletions?.[todayKey];
+            if (!existingDay || !(slotId in existingDay)) return state;
+            const updatedDay = { ...existingDay };
+            delete updatedDay[slotId];
+            return {
+              planCompletions: {
+                ...(state.planCompletions || {}),
+                [todayKey]: updatedDay,
+              },
+            };
+          });
+        }
+
+        if (backendMealId) {
+          apiService.deleteMealLog(backendMealId).catch(() => {});
+        }
       },
 
       startBackgroundAnalysis: (imageUri, analysisPromise) => {
@@ -430,10 +889,17 @@ export const useDietStore = create<DietStoreState>()(
                 },
               });
             } else {
-              set({ pendingAnalysis: { status: 'idle' } });
+              set({
+                pendingAnalysis: {
+                  status: 'failed',
+                  imageUri,
+                  errorMessage:
+                    'Tabağınızdaki yiyecekler tanımlanamadı. Daha net bir açıyla tekrar deneyin.',
+                },
+              });
             }
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             if (get().useMockData) {
               set({
                 pendingAnalysis: {
@@ -442,7 +908,17 @@ export const useDietStore = create<DietStoreState>()(
                 },
               });
             } else {
-              set({ pendingAnalysis: { status: 'idle' } });
+              const message =
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'Görsel analizi başarısız oldu. Bağlantınızı kontrol edip tekrar deneyin.';
+              set({
+                pendingAnalysis: {
+                  status: 'failed',
+                  imageUri,
+                  errorMessage: message,
+                },
+              });
             }
           });
       },
@@ -620,8 +1096,42 @@ export const useDietStore = create<DietStoreState>()(
           console.warn('[useDietStore] Rehydration error:', error);
         }
         const store = state ?? useDietStore.getState();
+        // Ensure safe defaults when hydrating older persisted state
+        useDietStore.setState((current) => ({
+          activeDietPlan: current.activeDietPlan ?? null,
+          dietPlanStatus: 'idle',
+          regeneratingSlotId: null,
+          planCompletions:
+            current.planCompletions && typeof current.planCompletions === 'object'
+              ? current.planCompletions
+              : {},
+          pendingChatPrompt: null,
+          preferredPlanIntensity:
+            current.preferredPlanIntensity === 'light' ||
+            current.preferredPlanIntensity === 'moderate' ||
+            current.preferredPlanIntensity === 'aggressive'
+              ? current.preferredPlanIntensity
+              : 'moderate',
+          preferredPlanProteinLevel:
+            current.preferredPlanProteinLevel === 'standard' ||
+            current.preferredPlanProteinLevel === 'high' ||
+            current.preferredPlanProteinLevel === 'extra_high'
+              ? current.preferredPlanProteinLevel
+              : 'standard',
+          customApiBaseUrl:
+            typeof current.customApiBaseUrl === 'string' && current.customApiBaseUrl.trim()
+              ? current.customApiBaseUrl.trim()
+              : null,
+          systemHealth: null,
+          isCheckingHealth: false,
+          authRevision: 0,
+          pendingAnalysis: { status: 'idle' },
+        }));
         store.setHasHydrated(true);
         store.checkAndRollOverDay();
+        if (!store.activeDietPlan && !store.useMockData) {
+          store.syncActiveDietPlan().catch(() => {});
+        }
       },
       partialize: (state) => ({
         userProfile: state.userProfile,
@@ -637,6 +1147,11 @@ export const useDietStore = create<DietStoreState>()(
         chatMessages: state.chatMessages,
         dailyHistory: state.dailyHistory,
         customWeekPlan: state.customWeekPlan,
+        activeDietPlan: state.activeDietPlan,
+        planCompletions: state.planCompletions,
+        preferredPlanIntensity: state.preferredPlanIntensity,
+        preferredPlanProteinLevel: state.preferredPlanProteinLevel,
+        customApiBaseUrl: state.customApiBaseUrl,
       }),
     }
   )

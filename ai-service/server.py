@@ -2,6 +2,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from typing import Any, Dict, List, Literal, Optional
 
 import httpx
@@ -55,19 +56,41 @@ class ChatbotRequest(BaseModel):
     options: Optional[Dict[str, Any]] = None
 
 
+def _resolve_active_model(configured: str, loaded_models: List[str]) -> Optional[str]:
+    if not loaded_models:
+        return None
+    conf = (configured or "").strip()
+    if conf and conf.lower() != "auto":
+        if conf in loaded_models:
+            return conf
+        for m in loaded_models:
+            if m.startswith(conf):
+                return m
+        return loaded_models[0]
+    return loaded_models[0]
+
+
 # ---- Kapılar ----
 @app.get("/health")
 async def health():
     base_url = get_base_api_url()
-    reachable, loaded_models = await list_loaded_models(base_url)
+    t0 = time.perf_counter()
+    reachable, loaded_models = await list_loaded_models(base_url, timeout=3.5)
+    llm_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    active_chat_model = _resolve_active_model(chatbot_service.model, loaded_models)
+    active_vision_model = _resolve_active_model(cv_engine.model, loaded_models)
     return {
         "status": "ok",
         "service": "ai-service",
         "base_api_url": base_url,
         "llm_server_reachable": reachable,
+        "has_loaded_model": bool(loaded_models),
         "loaded_models": loaded_models,
-        "chat_model": chatbot_service.model,
-        "vision_model": cv_engine.model,
+        "active_chat_model": active_chat_model,
+        "active_vision_model": active_vision_model,
+        "chat_model": active_chat_model or chatbot_service.model,
+        "vision_model": active_vision_model or cv_engine.model,
+        "llm_latency_ms": llm_latency_ms,
     }
 
 
@@ -76,7 +99,7 @@ def detect_food(payload: DetectFoodRequest):
     if not payload.image_base64.strip():
         raise HTTPException(status_code=400, detail="image_base64 is required")
     try:
-        return cv_engine.analyze_image(payload.image_base64)
+        return cv_engine.analyze_image(payload.image_base64, meal_type=payload.meal_type)
     except httpx.TimeoutException as exc:
         logger.warning("Vision upstream timed out: %s", exc)
         raise HTTPException(status_code=504, detail="Vision upstream timed out") from exc
@@ -85,6 +108,8 @@ def detect_food(payload: DetectFoodRequest):
         raise HTTPException(status_code=502, detail="Vision upstream unreachable") from exc
     except (json.JSONDecodeError, ValidationError, ValueError, RuntimeError) as exc:
         logger.warning("Vision parsing/model error: %s", exc)
+        if isinstance(exc, RuntimeError) and "NO_MODEL_LOADED" in str(exc):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         raise HTTPException(status_code=502, detail="Vision model returned invalid output") from exc
 
 
@@ -101,6 +126,7 @@ async def chat_with_advisor(payload: ChatbotRequest):
             messages=messages,
             system_prompt=payload.system_prompt,
             options=payload.options,
+            json_mode=bool((payload.options or {}).get("json_mode")),
         )
     except httpx.TimeoutException as exc:
         logger.warning("LLM upstream timed out: %s", exc)
@@ -110,6 +136,8 @@ async def chat_with_advisor(payload: ChatbotRequest):
         raise HTTPException(status_code=502, detail="LLM upstream unreachable") from exc
     except (ValueError, RuntimeError) as exc:
         logger.warning("LLM response error: %s", exc)
+        if isinstance(exc, RuntimeError) and "NO_MODEL_LOADED" in str(exc):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         raise HTTPException(status_code=502, detail="LLM returned unusable response") from exc
 
 
@@ -132,6 +160,16 @@ async def chat_with_advisor_stream(payload: ChatbotRequest):
                 last_model = used_model
                 yield f"data: {json.dumps({'delta': delta, 'model': used_model}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'done': True, 'model': last_model}, ensure_ascii=False)}\n\n"
+        except httpx.TimeoutException as exc:
+            logger.warning("SSE stream timed out: %s", exc)
+            yield f"data: {json.dumps({'error': 'LLM upstream timed out'}, ensure_ascii=False)}\n\n"
+        except httpx.HTTPError as exc:
+            logger.warning("SSE stream HTTP error: %s", exc)
+            yield f"data: {json.dumps({'error': 'LLM upstream unreachable'}, ensure_ascii=False)}\n\n"
+        except RuntimeError as exc:
+            logger.warning("SSE stream runtime error: %s", exc)
+            err_msg = str(exc) if "NO_MODEL_LOADED" in str(exc) else "AI stream error"
+            yield f"data: {json.dumps({'error': err_msg}, ensure_ascii=False)}\n\n"
         except Exception as exc:
             logger.exception("SSE stream error: %s", exc)
             yield f"data: {json.dumps({'error': 'AI stream error'}, ensure_ascii=False)}\n\n"
