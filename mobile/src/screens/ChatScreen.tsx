@@ -59,6 +59,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
 
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [isStreamingActive, setIsStreamingActive] = useState(false);
   const [keyboardPadding, setKeyboardPadding] = useState(0);
 
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
@@ -210,6 +211,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
           style: 'destructive',
           onPress: () => {
             apiService.abortActiveChatStream();
+            setIsStreamingActive(false);
             setIsTyping(false);
             clearChatMessages();
             if (!useDietStore.getState().useMockData) {
@@ -279,6 +281,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
       if (textToSend === undefined) {
         setInputText('');
       }
+      setIsStreamingActive(false);
       setIsTyping(true);
 
       const clientContext = buildUserContext();
@@ -319,6 +322,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
             lastStreamedText = accumulatedText;
             if (!bubbleCreated) {
               bubbleCreated = true;
+              setIsStreamingActive(true);
               addChatMessage({
                 id: streamMsgId,
                 sender: 'assistant',
@@ -378,6 +382,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
             }
           })
           .finally(() => {
+            setIsStreamingActive(false);
             setIsTyping(false);
           });
       }
@@ -508,7 +513,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({ isActive = true }) => {
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         keyboardDismissMode="interactive"
-        ListFooterComponent={isTyping ? <TypingIndicator /> : undefined}
+        ListFooterComponent={isTyping && !isStreamingActive ? <TypingIndicator /> : undefined}
       />
 
       {/* 4. Interactive Quick Prompt Suggestion Chips (hidden while typing so keyboard & input have full space) */}
