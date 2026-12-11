@@ -334,17 +334,28 @@ async def stream_chat_message(
                     yield f"data: {json.dumps({'delta': to_emit, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
         except ai_client.AIServiceError as exc:
             logger.warning("AI chat stream failed [%s]: %s", request_id, exc)
-            ai_available = False
             if not raw_chunks:
-                if not settings.AI_MOCK_FALLBACK:
-                    yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
-                    return
-                fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
-                raw_chunks.append(fallback)
-                model_name = "offline-fallback"
-                emitted_any = True
-                yield f"data: {json.dumps({'delta': fallback, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+                try:
+                    completion = await ai_client.request_chat_completion(ai_payload)
+                    model_name = completion.model
+                    raw_chunks.append(completion.text)
+                    clean_fb, _ = extract_suggested_meal_from_text(completion.text)
+                    if clean_fb:
+                        emitted_any = True
+                        yield f"data: {json.dumps({'delta': clean_fb, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+                except ai_client.AIServiceError as non_stream_exc:
+                    logger.warning("AI non-stream fallback also failed [%s]: %s", request_id, non_stream_exc)
+                    ai_available = False
+                    if not settings.AI_MOCK_FALLBACK:
+                        yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
+                        return
+                    fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
+                    raw_chunks.append(fallback)
+                    model_name = "offline-fallback"
+                    emitted_any = True
+                    yield f"data: {json.dumps({'delta': fallback, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
             else:
+                ai_available = False
                 yield f"data: {json.dumps({'error': 'AI stream interrupted'}, ensure_ascii=False)}\n\n"
 
         if not suppressing and pending:

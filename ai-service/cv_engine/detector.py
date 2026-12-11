@@ -99,10 +99,141 @@ def _extract_json_str(raw: str) -> str:
     return text
 
 
+def _remove_trailing_commas(text: str) -> str:
+    return re.sub(r",(\s*[}\]])", r"\1", text)
+
+
+def _recover_truncated_items_json(cleaned: str) -> Optional[Dict[str, Any]]:
+    """
+    Recovers complete `{...}` item objects from a truncated detection JSON
+    (e.g. busy breakfast plate cut off at max_tokens mid-item).
+    """
+    decoder = json.JSONDecoder()
+    plate_match = re.search(r'"plate_name"\s*:\s*"([^"]+)"', cleaned)
+    plate_name = plate_match.group(1).strip() if plate_match else None
+
+    arr_match = re.search(r'"(?:detected_items|items|foods|detectedFoods)"\s*:\s*\[', cleaned)
+    if not arr_match:
+        return None
+
+    recovered_items: List[Dict[str, Any]] = []
+    idx = arr_match.end()
+    while idx < len(cleaned):
+        ch = cleaned[idx]
+        if ch in " \t\r\n,":
+            idx += 1
+            continue
+        if ch == "]":
+            break
+        if ch == "{":
+            try:
+                obj, end_idx = decoder.raw_decode(cleaned, idx)
+                if isinstance(obj, dict) and (obj.get("food_name") or obj.get("name") or obj.get("foodName")):
+                    recovered_items.append(obj)
+                idx = end_idx
+                continue
+            except json.JSONDecodeError:
+                break
+        idx += 1
+
+    if not recovered_items:
+        return None
+    out: Dict[str, Any] = {"detected_items": recovered_items}
+    if plate_name:
+        out["plate_name"] = plate_name
+    return out
+
+
+def _coerce_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        m = re.search(r"-?\d+(?:[.,]\d+)?", val)
+        if m:
+            try:
+                return float(m.group(0).replace(",", "."))
+            except ValueError:
+                return default
+    return default
+
+
+def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize noisy Vision LLM JSON before strict Pydantic validation."""
+    raw_items: Any = None
+    for key in ("detected_items", "items", "foods", "detectedFoods"):
+        if isinstance(parsed.get(key), list):
+            raw_items = parsed[key]
+            break
+
+    normalized_items: List[Dict[str, Any]] = []
+    for raw in (raw_items or []):
+        if not isinstance(raw, dict):
+            continue
+        food_name = str(raw.get("food_name") or raw.get("foodName") or raw.get("name") or "").strip()
+        if not food_name:
+            continue
+
+        grams = _coerce_float(raw.get("estimated_grams") or raw.get("portionGrams") or raw.get("grams"), 100.0)
+        grams = max(1.0, float(grams if grams is not None else 100.0))
+
+        conf = _coerce_float(raw.get("confidence") or raw.get("confidenceScore"), 0.85)
+        conf_val = float(conf if conf is not None else 0.85)
+        if conf_val > 1.0:
+            conf_val = conf_val / 100.0
+        conf_val = min(1.0, max(0.0, conf_val))
+
+        raw_allergens = raw.get("allergens")
+        allergens: Optional[List[str]] = None
+        if isinstance(raw_allergens, list):
+            allergens = [str(a).strip() for a in raw_allergens if str(a).strip()]
+        elif isinstance(raw_allergens, str) and raw_allergens.strip():
+            allergens = [a.strip() for a in raw_allergens.split(",") if a.strip()]
+
+        raw_ings = raw.get("ingredients")
+        ingredients: Optional[List[Dict[str, Any]]] = None
+        if isinstance(raw_ings, list):
+            ing_list: List[Dict[str, Any]] = []
+            for ing in raw_ings:
+                if isinstance(ing, str) and ing.strip():
+                    ing_list.append({"name": ing.strip(), "grams": 0.0})
+                elif isinstance(ing, dict):
+                    ing_name = str(ing.get("name") or ing.get("label") or "").strip()
+                    if ing_name:
+                        ing_g = max(0.0, float(_coerce_float(ing.get("grams"), 0.0) or 0.0))
+                        ing_kcal = _coerce_float(ing.get("calories"), None)
+                        ing_list.append(
+                            {"name": ing_name, "grams": ing_g, "calories": ing_kcal}
+                        )
+            ingredients = ing_list
+
+        normalized_items.append({
+            "food_name": food_name,
+            "estimated_grams": grams,
+            "confidence": conf_val,
+            "estimated_calories": _coerce_float(raw.get("estimated_calories") or raw.get("calories")),
+            "estimated_protein": _coerce_float(raw.get("estimated_protein") or raw.get("protein")),
+            "estimated_carbs": _coerce_float(raw.get("estimated_carbs") or raw.get("carbs")),
+            "estimated_fat": _coerce_float(raw.get("estimated_fat") or raw.get("fat")),
+            "estimated_fiber": _coerce_float(raw.get("estimated_fiber") or raw.get("fiber")),
+            "allergens": allergens,
+            "from_package_label": bool(raw.get("from_package_label", False)),
+            "ingredients": ingredients,
+        })
+
+    out: Dict[str, Any] = {"detected_items": normalized_items}
+    plate_name = parsed.get("plate_name") or parsed.get("plateName")
+    if isinstance(plate_name, str) and plate_name.strip():
+        out["plate_name"] = plate_name.strip()
+    return out
+
+
 def _parse_detection_json(raw: str) -> Dict[str, Any]:
     """Extract the first valid JSON dict (preferring one with 'detected_items') from noisy LLM output."""
     cleaned = strip_think_tags(raw)
     cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
+    cleaned = _remove_trailing_commas(cleaned)
     decoder = json.JSONDecoder()
     fallback: Optional[Dict[str, Any]] = None
     idx = 0
@@ -113,16 +244,28 @@ def _parse_detection_json(raw: str) -> Dict[str, Any]:
         try:
             obj, end_idx = decoder.raw_decode(cleaned, pos)
             if isinstance(obj, dict):
-                if "detected_items" in obj:
-                    return obj
+                if any(k in obj for k in ("detected_items", "items", "foods", "detectedFoods")):
+                    return _coerce_detection_payload(obj)
                 if fallback is None:
                     fallback = obj
             idx = end_idx
         except json.JSONDecodeError:
             idx = pos + 1
-    if fallback is not None:
-        return fallback
-    return json.loads(_extract_json_str(raw))
+    if fallback is not None and len(fallback) > 0:
+        # Check if truncated outer dict dropped detected_items while inner items survived
+        recovered = _recover_truncated_items_json(cleaned)
+        if recovered:
+            return _coerce_detection_payload(recovered)
+        return _coerce_detection_payload(fallback)
+
+    recovered = _recover_truncated_items_json(cleaned)
+    if recovered:
+        return _coerce_detection_payload(recovered)
+
+    parsed_direct = json.loads(_extract_json_str(cleaned))
+    if isinstance(parsed_direct, dict):
+        return _coerce_detection_payload(parsed_direct)
+    raise ValueError("Vision output did not contain a JSON object")
 
 
 # 100 g başına referans besin tablosu (TürKomp / USDA ortalamaları)
@@ -575,7 +718,8 @@ class FoodDetectorEngine:
             messages,
             model=self.model,
             temperature=0.0,
-            max_tokens=2048,
+            max_tokens=3072,
+            timeout=150.0,
         )
         parsed = _parse_detection_json(raw_reply)
         tespit = _Tespit.model_validate(parsed)

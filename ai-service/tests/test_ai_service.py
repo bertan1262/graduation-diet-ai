@@ -50,6 +50,17 @@ class TestThinkingModelFiltering(unittest.TestCase):
         out = "".join(f.feed(c) for c in chunks) + f.flush()
         self.assertEqual(out, "Merhaba Dünya!")
 
+    def test_thought_and_pipe_thought_tag_variants_filtered(self):
+        self.assertEqual(strip_think_tags("<thought>gemma plan</thought>Afiyet olsun"), "Afiyet olsun")
+        self.assertEqual(
+            strip_think_tags("<|thought|>reasoning<|/thought|>Merhaba<|thought|>dangling"),
+            "Merhaba",
+        )
+        f = _ThinkStreamFilter()
+        chunks = ["<|tho", "ught|>step 1<|/tho", "ught|>Kahvaltı ", "<tho", "ught>x</thought>hazır!"]
+        out = "".join(f.feed(c) for c in chunks) + f.flush()
+        self.assertEqual(out, "Kahvaltı hazır!")
+
 
 class TestVisionDetector(unittest.TestCase):
     def setUp(self):
@@ -115,6 +126,38 @@ class TestVisionDetector(unittest.TestCase):
     def test_parse_truncated_json_raises_json_decode_error(self):
         with self.assertRaises(json.JSONDecodeError):
             _parse_detection_json('{"detected_items": [{"food_name": "Mantı"')
+
+    def test_recover_truncated_breakfast_plate_json(self):
+        truncated = (
+            '{"plate_name": "Türk Kahvaltı Tabağı", "detected_items": ['
+            '{"food_name": "Haşlanmış Yumurta", "estimated_grams": 100, "confidence": 0.94, "estimated_calories": 155},'
+            '{"food_name": "Beyaz Peynir", "estimated_grams": 60, "confidence": 0.90, "estimated_calories": 160},'
+            '{"food_name": "Zeytin", "estimated_grams": 30, "confidence": 0.88, "estimated_calories": 45},'
+            '{"food_name": "Domates", "estimated_grams": 80, "ingred'
+        )
+        parsed = _parse_detection_json(truncated)
+        tespit = _Tespit.model_validate(parsed)
+        self.assertEqual(tespit.plate_name, "Türk Kahvaltı Tabağı")
+        self.assertEqual(len(tespit.detected_items), 3)
+        self.assertEqual([i.food_name for i in tespit.detected_items], ["Haşlanmış Yumurta", "Beyaz Peynir", "Zeytin"])
+
+    def test_coerce_dirty_vision_json(self):
+        dirty = (
+            '{"plateName": "Kahvaltı Tabağı", "items": [{'
+            '"food_name": "Simit", "estimated_grams": "110g", "confidence": 92, '
+            '"estimated_calories": "310 kcal", "allergens": "gluten", '
+            '"ingredients": ["Tam Buğday Unu", {"name": "Susam", "grams": "15g"}],'
+            '},],}'
+        )
+        parsed = _parse_detection_json(dirty)
+        tespit = _Tespit.model_validate(parsed)
+        self.assertEqual(tespit.plate_name, "Kahvaltı Tabağı")
+        item = tespit.detected_items[0]
+        self.assertEqual(item.estimated_grams, 110.0)
+        self.assertAlmostEqual(item.confidence, 0.92, places=2)
+        self.assertEqual(item.allergens, ["gluten"])
+        self.assertEqual(item.ingredients[0].name, "Tam Buğday Unu")
+        self.assertEqual(item.ingredients[1].grams, 15.0)
 
 
 if __name__ == "__main__":

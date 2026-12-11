@@ -554,7 +554,7 @@ export const apiService = {
           method: 'POST',
           body: JSON.stringify({ image_base64: cleanBase64 }),
         },
-        90000
+        150000
       );
 
       if (!response.ok) {
@@ -621,7 +621,7 @@ export const apiService = {
             ...(activeChatSessionId ? { session_id: activeChatSessionId } : {}),
           }),
         },
-        120000
+        150000
       );
 
       if (!response.ok) {
@@ -662,13 +662,14 @@ export const apiService = {
     }
 
     const baseUrl = resolveApiBaseUrl();
+    let streamedAnyTokens = false;
 
     const runXhrStream = async (allowRetry: boolean): Promise<ChatMessage> => {
       const headers = await buildRequestHeaders();
       return new Promise<ChatMessage>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', `${baseUrl}/chat/stream`, true);
-        xhr.timeout = 120000;
+        xhr.timeout = 150000;
         Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
         let seenLength = 0;
@@ -698,6 +699,7 @@ export const apiService = {
               }
               if (typeof evt.delta === 'string' && evt.delta.length > 0) {
                 accumulated += evt.delta;
+                streamedAnyTokens = true;
                 onDelta(accumulated);
               }
               if (evt.done) {
@@ -785,7 +787,16 @@ export const apiService = {
       });
     };
 
-    return runXhrStream(true);
+    try {
+      return await runXhrStream(true);
+    } catch (err) {
+      if (!streamedAnyTokens) {
+        const fallback = await this.sendChatMessage(messageText, context);
+        onDelta(fallback.content);
+        return fallback;
+      }
+      throw err;
+    }
   },
 
   /**
