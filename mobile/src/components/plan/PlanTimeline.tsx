@@ -266,6 +266,7 @@ export const PlanTimeline: React.FC<PlanTimelineProps> = ({
                         }}
                         disabled={isRegenerating}
                         activeOpacity={0.75}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                       >
                         {isRegenerating ? (
                           <ActivityIndicator size="small" color={theme.textSecondary} />

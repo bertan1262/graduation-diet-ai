@@ -1,16 +1,25 @@
+import asyncio
 import json
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
 
 from chatbot.guardrails import (
     DIETARY_SYSTEM_INSTRUCTION,
+    DietaryChatbotService,
     _build_system_prompt,
     _check_response_safety,
 )
-from cv_engine.detector import FoodDetectorEngine, _Tespit, _parse_detection_json
-from llm_client import _ThinkStreamFilter, _extract_choice_content, strip_think_tags
-from server import ChatMessage, DetectFoodRequest
+from cv_engine.detector import FoodDetectorEngine, _Tespit, _coerce_detection_payload, _parse_detection_json
+from llm_client import (
+    _ThinkStreamFilter,
+    _extract_choice_content,
+    resolve_model_async,
+    resolve_model_sync,
+    strip_think_tags,
+)
+from server import ChatMessage, DetectFoodRequest, health
 
 
 class TestGuardrailsAndSchemas(unittest.TestCase):
@@ -158,6 +167,82 @@ class TestVisionDetector(unittest.TestCase):
         self.assertEqual(item.allergens, ["gluten"])
         self.assertEqual(item.ingredients[0].name, "Tam Buğday Unu")
         self.assertEqual(item.ingredients[1].grams, 15.0)
+
+    def test_coerce_preserves_explicit_zero_values(self):
+        raw = {
+            "detected_items": [
+                {
+                    "food_name": "Izgara Tavuk Göğsü",
+                    "estimated_grams": 150,
+                    "confidence": 0.0,
+                    "estimated_calories": 0,
+                    "estimated_protein": 46.5,
+                    "estimated_carbs": 0,
+                    "estimated_fat": 0.0,
+                    "estimated_fiber": 0,
+                }
+            ]
+        }
+        coerced = _coerce_detection_payload(raw)
+        item = coerced["detected_items"][0]
+        self.assertEqual(item["confidence"], 0.0)
+        self.assertEqual(item["estimated_calories"], 0.0)
+        self.assertEqual(item["estimated_carbs"], 0.0)
+        self.assertEqual(item["estimated_fat"], 0.0)
+        self.assertEqual(item["estimated_fiber"], 0.0)
+
+
+class TestJsonModeAndDiagnostics(unittest.TestCase):
+    def test_json_mode_skips_dietary_system_instruction(self):
+        svc = DietaryChatbotService(model="test-model")
+        captured = {}
+
+        async def fake_completion(messages, **kwargs):
+            captured["messages"] = messages
+            captured["kwargs"] = kwargs
+            return '{"ok": true}', "test-model"
+
+        with patch("chatbot.guardrails.chat_completion_async", side_effect=fake_completion):
+            res = asyncio.run(
+                svc.generate_response(
+                    messages=[{"role": "user", "content": "JSON ver"}],
+                    system_prompt="SADECE JSON döndür.",
+                    options={"json_mode": True, "temperature": 0.1},
+                    json_mode=True,
+                )
+            )
+        self.assertEqual(res["text"], '{"ok": true}')
+        self.assertTrue(captured["kwargs"]["json_mode"])
+        self.assertEqual(captured["messages"][0]["role"], "system")
+        self.assertEqual(captured["messages"][0]["content"], "SADECE JSON döndür.")
+        self.assertNotIn(DIETARY_SYSTEM_INSTRUCTION, captured["messages"][0]["content"])
+
+    def test_resolve_model_fail_fast_when_no_model_loaded(self):
+        with patch("llm_client.list_loaded_models", new=AsyncMock(return_value=(True, []))):
+            with self.assertRaises(RuntimeError) as ctx_async:
+                asyncio.run(resolve_model_async("auto"))
+            self.assertIn("NO_MODEL_LOADED", str(ctx_async.exception))
+
+        with patch("llm_client.list_loaded_models_sync", return_value=(True, [])):
+            with self.assertRaises(RuntimeError) as ctx_sync:
+                resolve_model_sync("")
+            self.assertIn("NO_MODEL_LOADED", str(ctx_sync.exception))
+
+    def test_health_endpoint_reports_loaded_model_and_latency(self):
+        with patch("server.list_loaded_models", new=AsyncMock(return_value=(True, ["gemma-4-4b-it"]))):
+            payload = asyncio.run(health())
+        self.assertTrue(payload["llm_server_reachable"])
+        self.assertTrue(payload["has_loaded_model"])
+        self.assertEqual(payload["active_chat_model"], "gemma-4-4b-it")
+        self.assertEqual(payload["active_vision_model"], "gemma-4-4b-it")
+        self.assertIsInstance(payload["llm_latency_ms"], float)
+
+        with patch("server.list_loaded_models", new=AsyncMock(return_value=(True, []))):
+            empty_payload = asyncio.run(health())
+        self.assertTrue(empty_payload["llm_server_reachable"])
+        self.assertFalse(empty_payload["has_loaded_model"])
+        self.assertIsNone(empty_payload["active_chat_model"])
+        self.assertIsNone(empty_payload["active_vision_model"])
 
 
 if __name__ == "__main__":

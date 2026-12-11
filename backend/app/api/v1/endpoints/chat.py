@@ -21,6 +21,7 @@ from app.schemas.chat import (
     ExtractProfileResponse,
     MenuPolishRequest,
     MenuPolishResponse,
+    PlanSwapSuggestion,
     SuggestedMeal,
     UserDietContext,
 )
@@ -32,13 +33,18 @@ from app.services.chat_history import (
     get_chat_store,
     new_session_id,
 )
-from app.services.guardrails import MEDICAL_REFUSAL_MESSAGE, evaluate_message
+from app.services.guardrails import (
+    MEDICAL_REFUSAL_MESSAGE,
+    check_response_safety,
+    evaluate_message,
+)
 from app.services.prompt_builder import (
     build_chat_payload,
     build_deterministic_menu_fallback,
     build_extract_profile_payload,
     build_menu_polish_payload,
     extract_json_object,
+    extract_plan_swap_from_text,
     extract_profile_deterministic,
     extract_suggested_meal_from_text,
     parse_polished_menu_response,
@@ -91,6 +97,8 @@ async def _resolve_session_id(
 
 
 _SUGGESTED_MEAL_OPEN = "[SUGGESTED_MEAL]"
+_PLAN_SWAP_OPEN = "[PLAN_SWAP]"
+_STRUCTURED_TAG_MARKERS = (_SUGGESTED_MEAL_OPEN, _PLAN_SWAP_OPEN)
 
 
 def _partial_tag_prefix_len(text: str, marker: str = _SUGGESTED_MEAL_OPEN) -> int:
@@ -111,6 +119,23 @@ def _parse_suggested_meal(raw: Optional[dict]) -> Optional[SuggestedMeal]:
     except ValidationError:
         logger.warning("Ignoring invalid suggested_meal from AI service: %s", raw)
         return None
+
+
+def _parse_plan_swap(raw: Optional[dict]) -> Optional[PlanSwapSuggestion]:
+    if not raw:
+        return None
+    try:
+        return PlanSwapSuggestion.model_validate(raw)
+    except ValidationError:
+        logger.warning("Ignoring invalid plan_swap from AI service: %s", raw)
+        return None
+
+
+def _extract_structured_tags(text: str):
+    """Extracts both [SUGGESTED_MEAL] and [PLAN_SWAP] tags while returning clean visible text."""
+    clean_text, extracted_meal = extract_suggested_meal_from_text(text)
+    clean_text, extracted_swap = extract_plan_swap_from_text(clean_text)
+    return clean_text, extracted_meal, extracted_swap
 
 
 @router.post("/message", response_model=ChatResponse)
@@ -186,25 +211,29 @@ async def send_chat_message(
 
     # 3. Call the local AI service
     suggested_meal: Optional[SuggestedMeal] = None
+    plan_swap: Optional[PlanSwapSuggestion] = None
     ai_available = True
     try:
         completion = await ai_client.request_chat_completion(ai_payload)
-        clean_text, extracted_meal = extract_suggested_meal_from_text(completion.text)
+        clean_text, extracted_meal, extracted_swap = _extract_structured_tags(completion.text)
         suggested_meal = _parse_suggested_meal(completion.suggested_meal or extracted_meal)
+        plan_swap = _parse_plan_swap(extracted_swap)
         if not clean_text and suggested_meal is not None:
             clean_text = (
                 f"{suggested_meal.name} ({int(round(suggested_meal.portionGrams))} g, "
                 f"{int(round(suggested_meal.calories))} kcal) öneriyorum."
             )
+        elif not clean_text and plan_swap is not None:
+            clean_text = f"Planındaki öğün için önerilen değişiklik: {', '.join(plan_swap.instructions)}"
         reply_text = clean_text or completion.text
         model_name = completion.model
-        safety_flag = verdict.flagged or completion.safety_flag
+        safety_flag = verdict.flagged or completion.safety_flag or check_response_safety(reply_text)
     except ai_client.AIServiceError as exc:
         logger.warning("AI chat service failed [%s]: %s", request_id, exc)
         if not settings.AI_MOCK_FALLBACK:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI service is currently unavailable",
+                detail=ai_client.format_ai_service_error_tr(exc),
             )
         reply_text = _offline_fallback_reply(payload.message, payload.user_context, profile)
         model_name = "offline-fallback"
@@ -234,6 +263,7 @@ async def send_chat_message(
         safety_flag_triggered=safety_flag,
         isMedicalWarning=safety_flag,
         suggestedMeal=suggested_meal,
+        planSwap=plan_swap,
         model=model_name,
         ai_available=ai_available,
     )
@@ -311,9 +341,14 @@ async def stream_chat_message(
                 if suppressing:
                     continue
                 pending += delta
-                idx = pending.upper().find(_SUGGESTED_MEAL_OPEN)
-                if idx != -1:
-                    safe_prefix = pending[:idx].rstrip()
+                upper_pending = pending.upper()
+                earliest_idx = -1
+                for marker in _STRUCTURED_TAG_MARKERS:
+                    pos = upper_pending.find(marker)
+                    if pos != -1 and (earliest_idx == -1 or pos < earliest_idx):
+                        earliest_idx = pos
+                if earliest_idx != -1:
+                    safe_prefix = pending[:earliest_idx].rstrip()
                     if safe_prefix:
                         emitted_any = True
                         yield f"data: {json.dumps({'delta': safe_prefix, 'session_id': session_id, 'model': used_model}, ensure_ascii=False)}\n\n"
@@ -321,7 +356,7 @@ async def stream_chat_message(
                     suppressing = True
                     continue
 
-                hold = _partial_tag_prefix_len(pending)
+                hold = max(_partial_tag_prefix_len(pending, m) for m in _STRUCTURED_TAG_MARKERS)
                 if hold:
                     to_emit = pending[:-hold]
                     pending = pending[-hold:]
@@ -339,7 +374,7 @@ async def stream_chat_message(
                     completion = await ai_client.request_chat_completion(ai_payload)
                     model_name = completion.model
                     raw_chunks.append(completion.text)
-                    clean_fb, _ = extract_suggested_meal_from_text(completion.text)
+                    clean_fb, _, _ = _extract_structured_tags(completion.text)
                     if clean_fb:
                         emitted_any = True
                         yield f"data: {json.dumps({'delta': clean_fb, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
@@ -347,7 +382,7 @@ async def stream_chat_message(
                     logger.warning("AI non-stream fallback also failed [%s]: %s", request_id, non_stream_exc)
                     ai_available = False
                     if not settings.AI_MOCK_FALLBACK:
-                        yield f"data: {json.dumps({'error': 'AI service is currently unavailable'}, ensure_ascii=False)}\n\n"
+                        yield f"data: {json.dumps({'error': ai_client.format_ai_service_error_tr(non_stream_exc)}, ensure_ascii=False)}\n\n"
                         return
                     fallback = _offline_fallback_reply(payload.message, payload.user_context, profile)
                     raw_chunks.append(fallback)
@@ -357,20 +392,26 @@ async def stream_chat_message(
             else:
                 ai_available = False
                 yield f"data: {json.dumps({'error': 'AI stream interrupted'}, ensure_ascii=False)}\n\n"
+                return
 
         if not suppressing and pending:
             emitted_any = True
             yield f"data: {json.dumps({'delta': pending, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
 
         raw_full = "".join(raw_chunks)
-        clean_text, extracted_meal = extract_suggested_meal_from_text(raw_full)
+        clean_text, extracted_meal, extracted_swap = _extract_structured_tags(raw_full)
         suggested_meal = _parse_suggested_meal(extracted_meal)
+        plan_swap = _parse_plan_swap(extracted_swap)
 
         if not clean_text and suggested_meal is not None:
             clean_text = (
                 f"{suggested_meal.name} ({int(round(suggested_meal.portionGrams))} g, "
                 f"{int(round(suggested_meal.calories))} kcal) öneriyorum."
             )
+            if not emitted_any:
+                yield f"data: {json.dumps({'delta': clean_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
+        elif not clean_text and plan_swap is not None:
+            clean_text = f"Planındaki öğün için önerilen değişiklik: {', '.join(plan_swap.instructions)}"
             if not emitted_any:
                 yield f"data: {json.dumps({'delta': clean_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
 
@@ -380,13 +421,15 @@ async def stream_chat_message(
             ai_available = False
             yield f"data: {json.dumps({'delta': clean_text, 'session_id': session_id, 'model': model_name}, ensure_ascii=False)}\n\n"
 
+        safety_flag = verdict.flagged or check_response_safety(clean_text)
+
         saved = await store.save_turn(
             NewChatTurn(
                 session_id=session_id,
                 user_id=user_id,
                 user_message=payload.message,
                 assistant_response=clean_text,
-                safety_flag_triggered=verdict.flagged,
+                safety_flag_triggered=safety_flag,
                 triggered_keywords=verdict.matched_keywords,
                 user_context_snapshot=diet_dict,
                 model_name=model_name,
@@ -398,13 +441,15 @@ async def stream_chat_message(
             "id": saved.id,
             "session_id": session_id,
             "timestamp": saved.created_at.isoformat(),
-            "safety_flag_triggered": verdict.flagged,
-            "isMedicalWarning": verdict.flagged,
+            "safety_flag_triggered": safety_flag,
+            "isMedicalWarning": safety_flag,
             "model": model_name,
             "ai_available": ai_available,
         }
         if suggested_meal is not None:
             done_payload["suggestedMeal"] = suggested_meal.model_dump(exclude_none=True)
+        if plan_swap is not None:
+            done_payload["planSwap"] = plan_swap.model_dump(exclude_none=True)
         yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
@@ -516,7 +561,7 @@ async def polish_menu(
         if not settings.AI_MOCK_FALLBACK:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="AI service is currently unavailable",
+                detail=ai_client.format_ai_service_error_tr(exc),
             )
 
     fallback = build_deterministic_menu_fallback(payload.meal_matrix, clinical_risks=risks)

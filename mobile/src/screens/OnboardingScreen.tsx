@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -46,9 +46,12 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const startFreshUserSession = useDietStore((state) => state.startFreshUserSession);
   const generateDietPlan = useDietStore((state) => state.generateDietPlan);
   const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
+  const activeDietPlan = useDietStore((state) => state.activeDietPlan);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const toggleDarkMode = useDietStore((state) => state.toggleDarkMode);
   const [isPreparingPlan, setIsPreparingPlan] = useState(false);
+  const initialTargetCaloriesRef = useRef<number>(userProfile.targetCalories || 2000);
+  const prewarmedTargetRef = useRef<number | null>(null);
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
@@ -440,13 +443,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     }
   }, [stage, calcProgress]);
 
-  const handleFinalizeAndStart = () => {
-    // Only wipe demo data on initial onboarding, never when editing an existing profile
-    if (!isEditing) {
-      startFreshUserSession();
-    }
-
-    updateProfile({
+  const buildProfilePayload = useCallback(
+    (): Partial<UserProfile> => ({
       name: name.trim() || 'Kullanıcı',
       gender,
       age: calculatedMetrics.numAge,
@@ -479,11 +477,84 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       weekendFlexibility,
       dietType,
       mainObstacles,
-    });
+    }),
+    [
+      name,
+      gender,
+      calculatedMetrics,
+      dietaryGoal,
+      selectedAllergies,
+      doesSports,
+      sportsDaysPerWeek,
+      calculationBasis,
+      hasDiabetes,
+      hasCholesterol,
+      hasHypertension,
+      weeklyPaceKg,
+      dailyMealsCount,
+      firstMealTime,
+      lastMealTime,
+      weekendFlexibility,
+      dietType,
+      mainObstacles,
+    ]
+  );
 
-    // Trigger daily clinical diet plan generation non-blocking using the newly saved profile
-    setIsPreparingPlan(true);
-    generateDietPlan({ targetKcal: calculatedMetrics.targetCalories }).catch(() => {});
+  // Pre-warm daily clinical diet plan generation as soon as Stage 4 (summary) opens on initial onboarding
+  useEffect(() => {
+    if (stage !== 'summary' || isEditing) return;
+
+    const targetKcal = calculatedMetrics.targetCalories;
+    const { dietPlanStatus: currentStatus, activeDietPlan: currentPlan } =
+      useDietStore.getState();
+    const hasMatchingPlan = Boolean(
+      currentPlan && Math.abs(currentPlan.targetKcal - targetKcal) < 75
+    );
+
+    if (
+      currentStatus === 'generating' ||
+      hasMatchingPlan ||
+      prewarmedTargetRef.current === targetKcal
+    ) {
+      return;
+    }
+
+    prewarmedTargetRef.current = targetKcal;
+    updateProfile(buildProfilePayload());
+    void generateDietPlan({ targetKcal });
+  }, [stage, isEditing, calculatedMetrics.targetCalories, buildProfilePayload, updateProfile, generateDietPlan]);
+
+  const handleFinalizeAndStart = () => {
+    const targetKcal = calculatedMetrics.targetCalories;
+    const { dietPlanStatus: currentStatus, activeDietPlan: currentPlan } =
+      useDietStore.getState();
+    const hasMatchingPlan = Boolean(
+      currentPlan && Math.abs(currentPlan.targetKcal - targetKcal) < 75
+    );
+    const isAlreadyPrewarmed =
+      !isEditing &&
+      (currentStatus === 'generating' ||
+        hasMatchingPlan ||
+        (prewarmedTargetRef.current === targetKcal && Boolean(currentPlan)));
+
+    // Only wipe demo data on initial onboarding, preserving any pre-warmed diet plan
+    if (!isEditing) {
+      startFreshUserSession({ preserveDietPlan: isAlreadyPrewarmed });
+    }
+
+    updateProfile(buildProfilePayload());
+
+    if (isEditing) {
+      // Only regenerate when editing if the target calorie delta is clinically meaningful (>= 75 kcal)
+      if (Math.abs(targetKcal - initialTargetCaloriesRef.current) >= 75) {
+        setIsPreparingPlan(true);
+        void generateDietPlan({ targetKcal });
+      }
+    } else if (!isAlreadyPrewarmed) {
+      // Trigger daily clinical diet plan generation non-blocking if not already pre-warmed
+      setIsPreparingPlan(true);
+      void generateDietPlan({ targetKcal });
+    }
 
     if (onComplete) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -959,7 +1030,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           onPress={handleFinalizeAndStart}
           activeOpacity={0.85}
         >
-          {isPreparingPlan || dietPlanStatus === 'generating' ? (
+          {isPreparingPlan ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <ActivityIndicator size="small" color="#FFFFFF" />
               <Text style={styles.summaryStartButtonText}>Planın hazırlanıyor ✨</Text>
@@ -970,6 +1041,14 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             </Text>
           )}
         </TouchableOpacity>
+
+        {!isEditing && (dietPlanStatus === 'generating' || Boolean(activeDietPlan)) && (
+          <Text style={styles.donutEditableHint}>
+            {dietPlanStatus === 'generating'
+              ? 'Günlük klinik beslenme planınız arka planda hazırlanıyor...'
+              : 'Günlük klinik beslenme planınız hazırlandı ✓'}
+          </Text>
+        )}
 
         <TouchableOpacity
           style={styles.summaryReEditBtn}
@@ -1177,7 +1256,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 value={name}
                 onChangeText={setName}
                 placeholder="Örn: Bertan Beyal"
-                placeholderTextColor={Colors.textPlaceholder}
+                placeholderTextColor={theme.textPlaceholder}
               />
             </View>
           </View>

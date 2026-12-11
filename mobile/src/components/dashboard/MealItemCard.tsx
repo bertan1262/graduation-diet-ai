@@ -5,6 +5,7 @@ import { LoggedMealItem } from '../../types';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
+import { AppIcon } from '../common/AppIcon';
 
 export interface MealItemCardProps {
   meal: LoggedMealItem;
@@ -30,7 +31,11 @@ export const MealItemCard: React.FC<MealItemCardProps> = ({ meal, onDelete, onEd
           <Text style={styles.mealName} numberOfLines={1}>
             {meal.name}
           </Text>
-          {onEdit && <Text style={styles.editHintIcon}>✏️</Text>}
+          {onEdit && (
+            <View style={styles.editHintWrap}>
+              <AppIcon name="edit" size={12} color={theme.textMuted} strokeWidth={2.1} />
+            </View>
+          )}
         </View>
 
         <Text style={styles.metaText}>
@@ -42,8 +47,14 @@ export const MealItemCard: React.FC<MealItemCardProps> = ({ meal, onDelete, onEd
           <View style={styles.allergenRow}>
             {meal.warningMessage ? (
               <View style={[styles.warningPill, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2' }]}>
-                <Text style={[styles.warningPillText, { color: theme.danger }]}>
-                  {meal.warningMessage}
+                <AppIcon
+                  name="alert"
+                  size={10}
+                  color={isDarkMode ? '#FCA5A5' : Colors.danger}
+                  strokeWidth={2.3}
+                />
+                <Text style={[styles.warningPillText, { color: isDarkMode ? '#FCA5A5' : '#B91C1C' }]}>
+                  {meal.warningMessage.replace(/^⚠️\s*/, '')}
                 </Text>
               </View>
             ) : null}
@@ -55,8 +66,14 @@ export const MealItemCard: React.FC<MealItemCardProps> = ({ meal, onDelete, onEd
                   { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.2)' : '#FEF3C7' },
                 ]}
               >
-                <Text style={[styles.allergenPillText, { color: theme.calories }]}>
-                  ⚠️ {alg}
+                <AppIcon
+                  name="alert"
+                  size={10}
+                  color={isDarkMode ? '#FCD34D' : '#B45309'}
+                  strokeWidth={2.3}
+                />
+                <Text style={[styles.allergenPillText, { color: isDarkMode ? '#FCD34D' : '#B45309' }]}>
+                  {alg}
                 </Text>
               </View>
             ))}
@@ -89,7 +106,7 @@ export const MealItemCard: React.FC<MealItemCardProps> = ({ meal, onDelete, onEd
             <Text
               style={[
                 styles.macroPillText,
-                { color: isDarkMode ? '#FCD34D' : Colors.calories },
+                { color: isDarkMode ? '#FCD34D' : '#B45309' },
               ]}
             >
               K: {meal.carbsGrams}g
@@ -210,13 +227,12 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     deleteText: {
       ...Typography.tiny,
-      color: Colors.danger,
+      color: isDarkMode ? '#FCA5A5' : Colors.danger,
       fontWeight: '600',
     },
-    editHintIcon: {
-      fontSize: 12,
+    editHintWrap: {
       marginLeft: Spacing.xs,
-      opacity: 0.7,
+      opacity: 0.75,
     },
     allergenRow: {
       flexDirection: 'row',
@@ -225,8 +241,11 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       marginBottom: Spacing.xs,
     },
     warningPill: {
-      paddingHorizontal: Spacing.xs,
-      paddingVertical: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.xs + 2,
+      paddingVertical: 2,
       borderRadius: BorderRadius.xs,
     },
     warningPillText: {
@@ -235,8 +254,11 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       fontSize: 10,
     },
     allergenPill: {
-      paddingHorizontal: Spacing.xs,
-      paddingVertical: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: Spacing.xs + 2,
+      paddingVertical: 2,
       borderRadius: BorderRadius.xs,
     },
     allergenPillText: {

@@ -85,9 +85,11 @@ Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet
 
 | Yöntem | Uç Nokta | Yetkilendirme | Açıklama |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/diet-plan/generate` | Opsiyonel (`get_optional_user`) | 6 öğünlük klinik günlük diyet planı üretir; kullanıcı girişliyse aktif plan olarak veritabanına kaydeder. |
+| `POST` | `/api/v1/diet-plan/generate` | Opsiyonel (`get_optional_user`) | 6 öğünlük klinik günlük diyet planı üretir; kullanıcı girişliyse aktif plan olarak veritabanına kaydeder (`json_mode: true` + 1-shot şema örneği). |
 | `GET` | `/api/v1/diet-plan/active` | Zorunlu (`get_current_user`) | Kullanıcının `is_active = true` olan güncel planını döndürür (yoksa `404`). |
 | `POST` | `/api/v1/diet-plan/regenerate-slot` | Opsiyonel (`get_optional_user`) | Seçilen tek bir öğünün (`slot_id`) değişim porsiyonlarını ve makrolarını değiştirmeden yeni Türkçe yemek önerisi üretir; aktif plan eşleşirse DB kaydını günceller. |
+| `PATCH` | `/api/v1/diet-plan/slot` | Zorunlu (`get_current_user`) | Aktif plandaki belirli bir öğünün (`slot_id`) `instructions` listesini doğrudan günceller; `exchanges`, `target_kcal`, `protein_g`, `carbs_g` ve `fat_g` alanlarını korur (aktif plan yoksa `404`). |
+| `GET` | `/api/v1/health` | Açık | Backend durumuna ek olarak `llm_server_reachable`, `has_loaded_model`, `loaded_models`, `active_chat_model`, `active_vision_model`, `base_api_url`, `ai_latency_ms` ve `ai_mock_fallback` tanılama alanlarını döndürür. |
 
 ### Temel JSON Şeması (`DietPlan`)
 
@@ -102,9 +104,13 @@ Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet
   - `instructions`: `["..."]`
 - `ai_available` (`bool`), `model` (`str`)
 
-### Sohbet Bağlamı Genişlemesi (`UserDietContext.activePlan`)
+### Sohbet Bağlamı Genişlemesi (`UserDietContext.activePlan`) ve `[PLAN_SWAP]`
 
-`POST /api/v1/chat/message` ve `POST /api/v1/chat/stream` uç noktaları `user_context.activePlan` nesnesini kabul eder:
+`POST /api/v1/chat/message` ve `POST /api/v1/chat/stream` uç noktaları `user_context.activePlan` nesnesini kabul eder ve kullanıcı aktif planındaki bir öğünü değiştirmek istediğinde yapılandırılmış `planSwap` önerisi döndürür:
+
+- LLM çıktısındaki `[PLAN_SWAP]{"slotId":"dinner","instructions":["..."],"reason":"..."}[/PLAN_SWAP]` etiketi metinden temizlenir (SSE akışında parçalı etiket bekletmesiyle bastırılır) ve `ChatResponse.planSwap` / SSE `done.planSwap` alanında sunulur.
+- İstemci, kullanıcının onayıyla `PATCH /api/v1/diet-plan/slot` çağrısı yaparak değişikliği veritabanındaki aktif plana kalıcı olarak işler.
+- Tam `EXCHANGE_REFERENCE_TABLE` sohbet istemine yalnızca takas/plan/porsiyon/öğün anahtar kelimeleri geçtiğinde enjekte edilerek 4B yerel modeller için bağlam bütçesi optimize edilir.
 
 ```json
 {
@@ -122,6 +128,12 @@ Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet
   ]
 }
 ```
+
+### AI Tanılama ve Görüntü Analizi Güncellemeleri
+
+- **Fail-Fast Model Denetimi:** `ai-service/llm_client.py` sunucu erişilebilir ancak yüklü model sayısı `0` olduğunda `NO_MODEL_LOADED` hatası fırlatır; backend `503` yanıtlarında eyleme geçirilebilir Türkçe hata açıklaması döner.
+- **JSON Mode:** Menü Türkçeleştirme, profil çıkarma ve günlük diyet planı üretiminde `options.json_mode = true` ile `response_format: {"type": "json_object"}` kullanılır ve sohbet ön-talimatı (`DIETARY_SYSTEM_INSTRUCTION`) atlanır.
+- **Vision Besin Kaynağı:** `FoodItemDetection.nutritionSource` (`package_label` | `nutrition_table` | `vision_estimate`) alanı `POST /api/v1/nutrition/analyze-photo` yanıtına eklenmiştir; `detector.py` 0 değerli makroları (`0`/`0.0`) korur ve `meal_type` bağlamını kullanır.
 
 ---
 

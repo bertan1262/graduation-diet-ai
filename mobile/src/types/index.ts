@@ -24,6 +24,7 @@ export interface FoodItemDetection {
   portionGrams: number;
   confidenceScore: number;
   nutrition: NutritionalInfo;
+  nutritionSource?: string;
   allergens?: string[];
   ingredients?: IngredientEstimate[] | null;
   pinPosition?: { topPercent: number; leftPercent: number };
@@ -72,12 +73,29 @@ export interface SuggestedMealAction {
 }
 
 export interface PendingMealAnalysis {
-  status: 'idle' | 'analyzing' | 'ready' | 'error';
+  status: 'idle' | 'analyzing' | 'ready' | 'failed';
   imageUri?: string;
   startedAt?: number;
   plateName?: string | null;
   detectedFood?: FoodItemDetection;
   detectedFoods?: FoodItemDetection[];
+  errorMessage?: string;
+}
+
+export interface SystemHealthStatus {
+  reachable: boolean;
+  checkedAt: string;
+  latencyMs: number;
+  aiServiceReachable: boolean;
+  llmServerReachable: boolean;
+  hasLoadedModel: boolean;
+  loadedModels: string[];
+  activeChatModel: string | null;
+  activeVisionModel: string | null;
+  baseApiUrl: string | null;
+  chatStore: string | null;
+  aiMockFallback: boolean;
+  errorMessage?: string | null;
 }
 
 export interface CustomRecipeIngredient {
@@ -297,6 +315,12 @@ export interface UserDietContext {
   activePlan?: ActivePlanChatContext;
 }
 
+export interface PlanSwapAction {
+  slotId: DietPlanSlotId;
+  instructions: string[];
+  reason?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
@@ -305,6 +329,9 @@ export interface ChatMessage {
   isMedicalWarning?: boolean;
   safety_flag_triggered?: boolean;
   suggestedMeal?: SuggestedMealAction;
+  suggestedMealAdded?: boolean;
+  planSwap?: PlanSwapAction;
+  planSwapApplied?: boolean;
 }
 
 export interface MealPlanDay {

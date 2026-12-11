@@ -20,6 +20,7 @@ interface ClinicalRiskPillConfig {
   label: string;
   category: 'risk' | 'deficiency';
   accentColor: string;
+  darkAccentColor: string;
   lightBg: string;
   darkBg: string;
 }
@@ -29,49 +30,55 @@ const CLINICAL_FLAGS: ClinicalRiskPillConfig[] = [
     key: 'hasDiabetes',
     label: 'Diyabet',
     category: 'risk',
-    accentColor: '#EF4444',
+    accentColor: '#DC2626',
+    darkAccentColor: '#FCA5A5',
     lightBg: '#FEE2E2',
-    darkBg: 'rgba(239, 68, 68, 0.2)',
+    darkBg: 'rgba(239, 68, 68, 0.22)',
   },
   {
     key: 'hasCholesterol',
     label: 'Kolesterol',
     category: 'risk',
-    accentColor: '#D97706',
+    accentColor: '#B45309',
+    darkAccentColor: '#FCD34D',
     lightBg: '#FEF3C7',
-    darkBg: 'rgba(245, 158, 11, 0.2)',
+    darkBg: 'rgba(245, 158, 11, 0.22)',
   },
   {
     key: 'hasHypertension',
     label: 'Hipertansiyon',
     category: 'risk',
-    accentColor: '#9333EA',
+    accentColor: '#7E22CE',
+    darkAccentColor: '#D8B4FE',
     lightBg: '#F3E8FF',
-    darkBg: 'rgba(168, 85, 247, 0.2)',
+    darkBg: 'rgba(168, 85, 247, 0.24)',
   },
   {
     key: 'hasB12Deficiency',
     label: 'B12 Eksikliği',
     category: 'deficiency',
-    accentColor: '#2563EB',
+    accentColor: '#1D4ED8',
+    darkAccentColor: '#93C5FD',
     lightBg: '#DBEAFE',
-    darkBg: 'rgba(59, 130, 246, 0.2)',
+    darkBg: 'rgba(59, 130, 246, 0.22)',
   },
   {
     key: 'hasIronDeficiency',
     label: 'Demir Eksikliği',
     category: 'deficiency',
-    accentColor: '#DC2626',
+    accentColor: '#BE123C',
+    darkAccentColor: '#FDA4AF',
     lightBg: '#FFE4E6',
-    darkBg: 'rgba(244, 63, 94, 0.2)',
+    darkBg: 'rgba(244, 63, 94, 0.22)',
   },
   {
     key: 'hasMagnesiumDeficiency',
     label: 'Magnezyum Eksikliği',
     category: 'deficiency',
-    accentColor: '#0D9488',
+    accentColor: '#0F766E',
+    darkAccentColor: '#5EEAD4',
     lightBg: '#CCFBF1',
-    darkBg: 'rgba(20, 184, 166, 0.2)',
+    darkBg: 'rgba(20, 184, 166, 0.22)',
   },
 ];
 
@@ -143,7 +150,7 @@ export const ClinicalSummaryCard: React.FC = () => {
         <View style={{ flex: 1 }}>
           <Text style={styles.sectionTitle}>Klinik Beslenme Özeti</Text>
           <Text style={styles.sectionSub}>
-            Pratik BMH, hidrasyon ve klinik risk profili (DietAssist motoru)
+            Pratik BMH, hidrasyon ve klinik risk profili (DietAI klinik motoru)
           </Text>
         </View>
       </View>
@@ -212,6 +219,7 @@ export const ClinicalSummaryCard: React.FC = () => {
         <View style={styles.pillsWrap}>
           {CLINICAL_FLAGS.map((flag) => {
             const isActive = Boolean(userProfile[flag.key]);
+            const resolvedAccent = isDarkMode ? flag.darkAccentColor : flag.accentColor;
             return (
               <TouchableOpacity
                 key={flag.key}
@@ -220,7 +228,7 @@ export const ClinicalSummaryCard: React.FC = () => {
                   isActive
                     ? {
                         backgroundColor: isDarkMode ? flag.darkBg : flag.lightBg,
-                        borderColor: flag.accentColor,
+                        borderColor: resolvedAccent,
                       }
                     : styles.flagPillInactive,
                 ]}
@@ -230,14 +238,14 @@ export const ClinicalSummaryCard: React.FC = () => {
                 <View
                   style={[
                     styles.flagDot,
-                    { backgroundColor: isActive ? flag.accentColor : theme.borderDark },
+                    { backgroundColor: isActive ? resolvedAccent : theme.borderDark },
                   ]}
                 />
                 <Text
                   style={[
                     styles.flagPillText,
                     {
-                      color: isActive ? flag.accentColor : theme.textMuted,
+                      color: isActive ? resolvedAccent : theme.textMuted,
                       fontWeight: isActive ? '700' : '500',
                     },
                   ]}
@@ -245,7 +253,7 @@ export const ClinicalSummaryCard: React.FC = () => {
                   {flag.label}
                 </Text>
                 {isActive && (
-                  <AppIcon name="check" size={11} color={flag.accentColor} strokeWidth={2.6} />
+                  <AppIcon name="check" size={11} color={resolvedAccent} strokeWidth={2.6} />
                 )}
               </TouchableOpacity>
             );

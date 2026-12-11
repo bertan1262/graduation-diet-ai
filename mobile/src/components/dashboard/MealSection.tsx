@@ -6,10 +6,12 @@ import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography } from '../../constants/theme';
 import { MealItemCard } from './MealItemCard';
 import { useDietStore } from '../../store/useDietStore';
+import { AppIcon, AppIconName } from '../common/AppIcon';
 
 export interface MealSectionProps {
   title: string;
-  icon: string;
+  icon?: string;
+  iconName?: AppIconName;
   mealType: MealType;
   meals: LoggedMealItem[];
   onDeleteMeal: (id: string) => void;
@@ -17,9 +19,43 @@ export interface MealSectionProps {
   onEditMeal?: (meal: LoggedMealItem) => void;
 }
 
+function getMealSectionIconMeta(
+  mealType: MealType,
+  isDarkMode: boolean,
+  explicitName?: AppIconName
+): { name: AppIconName; color: string; bg: string } {
+  switch (mealType) {
+    case 'breakfast':
+      return {
+        name: explicitName ?? 'sun',
+        color: isDarkMode ? '#FCD34D' : '#D97706',
+        bg: isDarkMode ? 'rgba(245, 158, 11, 0.16)' : '#FEF3C7',
+      };
+    case 'lunch':
+      return {
+        name: explicitName ?? 'utensils',
+        color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+        bg: isDarkMode ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5',
+      };
+    case 'dinner':
+      return {
+        name: explicitName ?? 'moon',
+        color: isDarkMode ? '#A5B4FC' : '#4F46E5',
+        bg: isDarkMode ? 'rgba(99, 102, 241, 0.18)' : '#EEF2FF',
+      };
+    case 'snack':
+    default:
+      return {
+        name: explicitName ?? 'leaf',
+        color: isDarkMode ? '#34D399' : '#059669',
+        bg: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#D1FAE5',
+      };
+  }
+}
+
 export const MealSection: React.FC<MealSectionProps> = ({
   title,
-  icon,
+  iconName,
   mealType,
   meals,
   onDeleteMeal,
@@ -30,6 +66,7 @@ export const MealSection: React.FC<MealSectionProps> = ({
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
   const categoryCalories = meals.reduce((acc, m) => acc + m.calories, 0);
+  const iconMeta = getMealSectionIconMeta(mealType, isDarkMode, iconName);
 
   const handlePressAdd = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -41,7 +78,9 @@ export const MealSection: React.FC<MealSectionProps> = ({
       {/* Section Header Row */}
       <View style={styles.headerRow}>
         <View style={styles.titleGroup}>
-          <Text style={styles.icon}>{icon}</Text>
+          <View style={[styles.iconBadge, { backgroundColor: iconMeta.bg }]}>
+            <AppIcon name={iconMeta.name} size={16} color={iconMeta.color} strokeWidth={2.2} />
+          </View>
           <View>
             <Text style={styles.titleText}>{title}</Text>
             <Text style={styles.calorieSubText}>
@@ -56,7 +95,12 @@ export const MealSection: React.FC<MealSectionProps> = ({
           activeOpacity={0.7}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text style={styles.addButtonIcon}>+</Text>
+          <AppIcon
+            name="plus"
+            size={13}
+            color={isDarkMode ? '#93C5FD' : Colors.primaryDark}
+            strokeWidth={2.5}
+          />
           <Text style={styles.addButtonText}>Ekle</Text>
         </TouchableOpacity>
       </View>
@@ -80,8 +124,10 @@ export const MealSection: React.FC<MealSectionProps> = ({
           activeOpacity={0.75}
         >
           <View style={styles.emptyLeftGroup}>
-            <Text style={styles.emptyIcon}>{icon}</Text>
-            <View>
+            <View style={[styles.emptyIconBadge, { backgroundColor: iconMeta.bg }]}>
+              <AppIcon name={iconMeta.name} size={15} color={iconMeta.color} strokeWidth={2.1} />
+            </View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.emptyTitle}>Henüz {title} eklenmedi</Text>
               <Text style={styles.emptySubText}>Tabağını kaydetmek için dokun</Text>
             </View>
@@ -111,8 +157,12 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexDirection: 'row',
       alignItems: 'center',
     },
-    icon: {
-      fontSize: 20,
+    iconBadge: {
+      width: 32,
+      height: 32,
+      borderRadius: BorderRadius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
       marginRight: Spacing.sm,
     },
     titleText: {
@@ -127,17 +177,13 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     addButton: {
       flexDirection: 'row',
       alignItems: 'center',
+      gap: 4,
       backgroundColor: isDarkMode ? '#1E293B' : Colors.primaryLight,
       paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.xs - 1,
+      paddingVertical: Spacing.xs,
       borderRadius: BorderRadius.full,
       borderWidth: 1,
       borderColor: isDarkMode ? '#334155' : 'transparent',
-    },
-    addButtonIcon: {
-      ...Typography.captionBold,
-      color: isDarkMode ? '#93C5FD' : Colors.primaryDark,
-      marginRight: 3,
     },
     addButtonText: {
       ...Typography.captionBold,
@@ -164,10 +210,14 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       alignItems: 'center',
       flex: 1,
     },
-    emptyIcon: {
-      fontSize: 18,
+    emptyIconBadge: {
+      width: 30,
+      height: 30,
+      borderRadius: BorderRadius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
       marginRight: Spacing.sm,
-      opacity: 0.8,
+      opacity: 0.9,
     },
     emptyTitle: {
       ...Typography.captionBold,

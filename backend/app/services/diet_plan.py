@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.diet_plan import DietPlanRecord
 from app.models.user import User, UserProfile
@@ -285,6 +286,17 @@ def _build_deterministic_slot_variant(
     return _render_variant_instructions(slot.exchanges, 1, clinical_risks)
 
 
+_COMPACT_PLAN_ONE_SHOT = (
+    'ÖRNEK ÇIKTI:\n'
+    '{"title":"1800 kcal Dengeli Günlük Plan","summary":"Evde pratik hazırlanan 6 öğünlük dengeli plan.",'
+    '"tips":["Günde en az 2.5 litre su için.","Salatalara 1 tatlı kaşığı zeytinyağı ekleyin.","Öğün saatlerine düzenli uyun."],'
+    '"slots":{"breakfast":["1 haşlanmış yumurta","1 dilim az yağlı peynir (30 g)","2 ince dilim tam buğday ekmeği"],'
+    '"snack1":["1 orta boy elma","2 tam ceviz"],"lunch":["2 köfte kadar (60 g) ızgara tavuk","6 yk sebze yemeği","3 yk bulgur pilavı"],'
+    '"snack2":["1 su bardağı sade kefir","1 porsiyon armut"],"dinner":["2 köfte kadar (60 g) fırın somon","1 kase zeytinyağlı salata","1 dilim tam buğday ekmeği"],'
+    '"snack3":["1 su bardağı yarım yağlı yoğurt"]}}'
+)
+
+
 def build_daily_plan_ai_payload(
     *,
     request_id: str,
@@ -326,7 +338,7 @@ def build_daily_plan_ai_payload(
         "2. Klinik risklere ve kullanıcı tercih/alerji notlarına eksiksiz uy.\n"
         "3. 'BOŞ' yazan öğünler için boş liste [] döndür.\n"
         "4. SADECE geçerli tek bir JSON nesnesi döndür; markdown veya açıklama ekleme.\n\n"
-        f"{EXCHANGE_REFERENCE_TABLE}"
+        f"{EXCHANGE_REFERENCE_TABLE}\n\n{_COMPACT_PLAN_ONE_SHOT}"
     )
 
     user_prompt = (
@@ -355,7 +367,7 @@ def build_daily_plan_ai_payload(
         "system_prompt": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
         "prompt": user_prompt,
-        "options": {"temperature": 0.35, "max_tokens": 1100, "language": "tr"},
+        "options": {"temperature": 0.35, "max_tokens": 1100, "language": "tr", "json_mode": True},
     }
 
 
@@ -473,9 +485,59 @@ def update_active_diet_plan_slot(
 
     plan_data["slots"] = new_slots
     record.plan_json = plan_data
+    flag_modified(record, "plan_json")
     db.add(record)
     db.commit()
     return True
+
+
+def patch_active_diet_plan_slot(
+    db: Session,
+    user_id: int,
+    slot_id: DietPlanSlotId,
+    instructions: List[str],
+    plan_id: Optional[str] = None,
+) -> Optional[DietPlanSlot]:
+    """
+    Replaces `instructions` for a matching slot in the user's active `DietPlanRecord`
+    while preserving exchanges and all macro targets. Returns the updated `DietPlanSlot`
+    or `None` if no matching active plan / slot exists.
+    """
+    query = db.query(DietPlanRecord).filter(
+        DietPlanRecord.user_id == user_id,
+        DietPlanRecord.is_active.is_(True),
+    )
+    if plan_id:
+        query = query.filter(DietPlanRecord.id == plan_id)
+    record = query.order_by(DietPlanRecord.created_at.desc()).first()
+    if record is None:
+        return None
+
+    cleaned_instructions = [str(line).strip() for line in instructions if str(line).strip()]
+    if not cleaned_instructions:
+        return None
+
+    plan_data = dict(record.plan_json)
+    new_slots: List[Dict[str, Any]] = []
+    updated_slot: Optional[DietPlanSlot] = None
+
+    for existing in plan_data.get("slots", []):
+        if existing.get("slot_id") == slot_id:
+            slot_obj = DietPlanSlot.model_validate(existing)
+            updated_slot = slot_obj.model_copy(update={"instructions": cleaned_instructions})
+            new_slots.append(updated_slot.model_dump())
+        else:
+            new_slots.append(dict(existing))
+
+    if updated_slot is None:
+        return None
+
+    plan_data["slots"] = new_slots
+    record.plan_json = plan_data
+    flag_modified(record, "plan_json")
+    db.add(record)
+    db.commit()
+    return updated_slot
 
 
 async def generate_daily_diet_plan(

@@ -1,15 +1,23 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, ActivityIndicator } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
-import { ChatMessage, SuggestedMealAction, MealType } from '../../types';
+import {
+  ChatMessage,
+  SuggestedMealAction,
+  MealType,
+  PlanSwapAction,
+  DietPlanSlotId,
+} from '../../types';
 import { useDietStore } from '../../store/useDietStore';
+import { DIET_PLAN_SLOTS_META } from '../../utils/dietPlanEngine';
 import { AppIcon } from '../common/AppIcon';
 
 interface ChatBubbleProps {
   message: ChatMessage;
-  onAddSuggestedMeal?: (meal: SuggestedMealAction) => void;
+  onAddSuggestedMeal?: (meal: SuggestedMealAction, messageId: string) => void;
+  onApplyPlanSwap?: (swap: PlanSwapAction, messageId: string) => Promise<boolean> | boolean | void;
 }
 
 const MEAL_TYPE_LABELS: Record<MealType, string> = {
@@ -18,6 +26,14 @@ const MEAL_TYPE_LABELS: Record<MealType, string> = {
   dinner: 'Akşam',
   snack: 'Ara Öğün',
 };
+
+const SLOT_LABEL_MAP: Record<DietPlanSlotId, string> = DIET_PLAN_SLOTS_META.reduce(
+  (acc, item) => {
+    acc[item.slotId] = item.label;
+    return acc;
+  },
+  {} as Record<DietPlanSlotId, string>
+);
 
 const renderInlineBold = (
   text: string,
@@ -117,11 +133,18 @@ const renderFormattedText = (
   });
 };
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onAddSuggestedMeal }) => {
+export const ChatBubble: React.FC<ChatBubbleProps> = ({
+  message,
+  onAddSuggestedMeal,
+  onApplyPlanSwap,
+}) => {
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const theme = getThemeColors(isDarkMode);
   const isUser = message.sender === 'user';
-  const [isMealAdded, setIsMealAdded] = useState(false);
+  const [isApplyingSwap, setIsApplyingSwap] = useState(false);
+
+  const isMealAdded = Boolean(message.suggestedMealAdded);
+  const isSwapApplied = Boolean(message.planSwapApplied);
 
   const baseTextStyle = isUser
     ? styles.messageTextUser
@@ -138,8 +161,20 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onAddSuggestedM
   const handleAddMealPress = () => {
     if (!message.suggestedMeal || isMealAdded) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    onAddSuggestedMeal?.(message.suggestedMeal);
-    setIsMealAdded(true);
+    onAddSuggestedMeal?.(message.suggestedMeal, message.id);
+  };
+
+  const handleApplySwapPress = async () => {
+    if (!message.planSwap || isSwapApplied || isApplyingSwap) return;
+    setIsApplyingSwap(true);
+    try {
+      const result = await onApplyPlanSwap?.(message.planSwap, message.id);
+      if (result !== false) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+    } finally {
+      setIsApplyingSwap(false);
+    }
   };
 
   return (
@@ -299,6 +334,116 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({ message, onAddSuggestedM
             />
             <Text style={styles.suggestedMealButtonText}>
               {isMealAdded ? 'Günlüğe Eklendi' : 'Günlüğe Ekle'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Optional Interactive Plan Swap Action Card */}
+      {!isUser && message.planSwap && message.planSwap.instructions.length > 0 && (
+        <View
+          style={[
+            styles.planSwapCard,
+            {
+              backgroundColor: theme.surface,
+              borderColor: isDarkMode ? 'rgba(59, 130, 246, 0.45)' : '#BFDBFE',
+            },
+          ]}
+        >
+          <View style={styles.planSwapHeaderRow}>
+            <View style={styles.planSwapTitleGroup}>
+              <View
+                style={[
+                  styles.planSwapIconBadge,
+                  { backgroundColor: isDarkMode ? 'rgba(59, 130, 246, 0.18)' : '#EFF6FF' },
+                ]}
+              >
+                <AppIcon
+                  name="refresh"
+                  size={13}
+                  color={isDarkMode ? '#93C5FD' : '#2563EB'}
+                  strokeWidth={2.2}
+                />
+              </View>
+              <Text style={[styles.planSwapTitle, { color: theme.textPrimary }]}>
+                Plan Öğünü Değişikliği
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.planSwapSlotPill,
+                { backgroundColor: isDarkMode ? '#1E293B' : '#EFF6FF' },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.planSwapSlotText,
+                  { color: isDarkMode ? '#93C5FD' : '#1D4ED8' },
+                ]}
+              >
+                {SLOT_LABEL_MAP[message.planSwap.slotId] || message.planSwap.slotId}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.planSwapInstructions}>
+            {message.planSwap.instructions.map((line, idx) => (
+              <View key={`${message.id}-swap-${idx}`} style={styles.planSwapBulletRow}>
+                <Text style={[styles.planSwapBulletDot, { color: theme.primary }]}>•</Text>
+                <Text style={[styles.planSwapBulletText, { color: theme.textPrimary }]}>
+                  {line}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {Boolean(message.planSwap.reason) && (
+            <View
+              style={[
+                styles.planSwapReasonRow,
+                { backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC' },
+              ]}
+            >
+              <AppIcon
+                name="info"
+                size={12}
+                color={theme.textMuted}
+                strokeWidth={2.1}
+              />
+              <Text style={[styles.planSwapReasonText, { color: theme.textSecondary }]}>
+                {message.planSwap.reason}
+              </Text>
+            </View>
+          )}
+
+          <TouchableOpacity
+            style={[
+              styles.planSwapButton,
+              {
+                backgroundColor: isSwapApplied
+                  ? Colors.primaryDark
+                  : isDarkMode
+                  ? '#2563EB'
+                  : '#1D4ED8',
+              },
+              isApplyingSwap && styles.planSwapButtonLoading,
+            ]}
+            onPress={handleApplySwapPress}
+            disabled={isSwapApplied || isApplyingSwap}
+            activeOpacity={0.85}
+          >
+            {isApplyingSwap ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <AppIcon
+                name={isSwapApplied ? 'check' : 'plan'}
+                size={14}
+                color="#FFFFFF"
+                strokeWidth={2.4}
+              />
+            )}
+            <Text style={styles.planSwapButtonText}>
+              {isSwapApplied ? 'Plana Uygulandı ✓' : 'Plana Uygula'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -566,6 +711,103 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.md,
   },
   suggestedMealButtonText: {
+    ...Typography.captionBold,
+    color: '#FFFFFF',
+    fontSize: 13,
+  },
+  planSwapCard: {
+    marginTop: Spacing.xs + 2,
+    marginLeft: Spacing.xs,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+    width: '100%',
+    ...Shadows.soft,
+  },
+  planSwapHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+    marginBottom: Spacing.sm,
+  },
+  planSwapTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  planSwapIconBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  planSwapTitle: {
+    ...Typography.captionBold,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  planSwapSlotPill: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 3,
+    borderRadius: BorderRadius.full,
+  },
+  planSwapSlotText: {
+    ...Typography.tiny,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  planSwapInstructions: {
+    gap: 4,
+    marginBottom: Spacing.sm,
+  },
+  planSwapBulletRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingLeft: 2,
+  },
+  planSwapBulletDot: {
+    marginRight: 6,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '700',
+  },
+  planSwapBulletText: {
+    ...Typography.body,
+    fontSize: 13,
+    lineHeight: 19,
+    flex: 1,
+  },
+  planSwapReasonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.md,
+    marginBottom: Spacing.sm,
+  },
+  planSwapReasonText: {
+    ...Typography.tiny,
+    fontSize: 11,
+    flex: 1,
+    lineHeight: 15,
+  },
+  planSwapButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    borderRadius: BorderRadius.md,
+  },
+  planSwapButtonLoading: {
+    opacity: 0.8,
+  },
+  planSwapButtonText: {
     ...Typography.captionBold,
     color: '#FFFFFF',
     fontSize: 13,

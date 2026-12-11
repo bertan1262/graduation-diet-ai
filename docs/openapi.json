@@ -1192,6 +1192,53 @@
         ]
       }
     },
+    "/api/v1/diet-plan/slot": {
+      "patch": {
+        "tags": [
+          "Diet Plan"
+        ],
+        "summary": "Patch Slot Endpoint",
+        "description": "Directly updates a single slot's `instructions` in the authenticated user's active\ndaily diet plan while preserving its exchanges and macro targets (404 if no active plan).",
+        "operationId": "patch_slot_endpoint_api_v1_diet_plan_slot_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DietPlanPatchSlotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DietPlanSlot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/": {
       "get": {
         "summary": "Root",
@@ -1820,6 +1867,16 @@
               }
             ]
           },
+          "planSwap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSwapSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "model": {
             "anyOf": [
               {
@@ -2144,6 +2201,50 @@
         },
         "type": "object",
         "title": "DietPlanGenerateRequest"
+      },
+      "DietPlanPatchSlotRequest": {
+        "properties": {
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "slot_id": {
+            "type": "string",
+            "enum": [
+              "breakfast",
+              "snack1",
+              "lunch",
+              "snack2",
+              "dinner",
+              "snack3"
+            ],
+            "title": "Slot Id"
+          },
+          "instructions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 15,
+            "minItems": 1,
+            "title": "Instructions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot_id",
+          "instructions"
+        ],
+        "title": "DietPlanPatchSlotRequest"
       },
       "DietPlanRegenerateSlotRequest": {
         "properties": {
@@ -2649,6 +2750,17 @@
               }
             ],
             "title": "Ingredients"
+          },
+          "nutritionSource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nutritionsource"
           }
         },
         "type": "object",
@@ -3546,6 +3658,50 @@
           "image_base64"
         ],
         "title": "PhotoAnalysisRequest"
+      },
+      "PlanSwapSuggestion": {
+        "properties": {
+          "slotId": {
+            "type": "string",
+            "enum": [
+              "breakfast",
+              "snack1",
+              "lunch",
+              "snack2",
+              "dinner",
+              "snack3"
+            ],
+            "title": "Slotid"
+          },
+          "instructions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 15,
+            "minItems": 1,
+            "title": "Instructions"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slotId",
+          "instructions"
+        ],
+        "title": "PlanSwapSuggestion",
+        "description": "Optional structured active-plan slot swap emitted via `[PLAN_SWAP]` tag."
       },
       "ProfileRead": {
         "properties": {

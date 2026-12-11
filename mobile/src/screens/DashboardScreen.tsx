@@ -64,6 +64,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   // Daily Diet Plan store bindings
   const activeDietPlan = useDietStore((state) => state.activeDietPlan);
   const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
+  const regeneratingSlotId = useDietStore((state) => state.regeneratingSlotId);
   const planCompletions = useDietStore((state) => state.planCompletions);
   const generateDietPlan = useDietStore((state) => state.generateDietPlan);
   const regeneratePlanSlot = useDietStore((state) => state.regeneratePlanSlot);
@@ -86,7 +87,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
   const [isRecipeBuilderOpen, setIsRecipeBuilderOpen] = useState(false);
   const [isFoodSearchOpen, setIsFoodSearchOpen] = useState(false);
   const [isNewPlanSheetOpen, setIsNewPlanSheetOpen] = useState(false);
-  const [regeneratingSlotId, setRegeneratingSlotId] = useState<DietPlanSlotId | null>(null);
 
   const todayCompletions = useMemo(
     () => planCompletions[todayKey] ?? {},
@@ -149,17 +149,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
   const handleRegenerateSlot = async (slotId: DietPlanSlotId) => {
     if (regeneratingSlotId) return;
-    setRegeneratingSlotId(slotId);
-    try {
-      await regeneratePlanSlot(slotId);
-    } finally {
-      setRegeneratingSlotId(null);
-    }
+    await regeneratePlanSlot(slotId);
   };
 
-  const handleAskConsultant = () => {
+  const handleAskConsultant = (customPrompt?: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setPendingChatPrompt('Bugünkü planımı değerlendirir misin?');
+    setPendingChatPrompt(customPrompt ?? 'Bugünkü planımı değerlendirir misin?');
     onNavigate?.('chat');
   };
 
@@ -340,6 +335,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               style={[
                 styles.bgAnalysisCard,
                 pendingAnalysis.status === 'ready' && styles.bgAnalysisCardReady,
+                pendingAnalysis.status === 'failed' && styles.bgAnalysisCardFailed,
               ]}
             >
               <View style={styles.bgAnalysisRow}>
@@ -362,14 +358,31 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                         color={theme.primary}
                         style={{ marginRight: 6 }}
                       />
+                    ) : pendingAnalysis.status === 'failed' ? (
+                      <View style={{ marginRight: 5 }}>
+                        <AppIcon
+                          name="alert"
+                          size={13}
+                          color={isDarkMode ? '#FCA5A5' : Colors.danger}
+                        />
+                      </View>
                     ) : (
                       <View style={{ marginRight: 5 }}>
                         <AppIcon name="sparkles" size={13} color={theme.primary} />
                       </View>
                     )}
-                    <Text style={styles.bgAnalysisBadgeText}>
+                    <Text
+                      style={[
+                        styles.bgAnalysisBadgeText,
+                        pendingAnalysis.status === 'failed' && {
+                          color: isDarkMode ? '#FCA5A5' : Colors.danger,
+                        },
+                      ]}
+                    >
                       {pendingAnalysis.status === 'analyzing'
                         ? 'ARKA PLANDA ANALİZ EDİLİYOR...'
+                        : pendingAnalysis.status === 'failed'
+                        ? 'ANALİZ BAŞARISIZ'
                         : 'YAPAY ZEKA ANALİZİ TAMAMLANDI'}
                     </Text>
                   </View>
@@ -377,6 +390,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                   <Text style={styles.bgAnalysisTitle} numberOfLines={1}>
                     {pendingAnalysis.status === 'analyzing'
                       ? 'Tabağınızdaki besinler hesaplanıyor'
+                      : pendingAnalysis.status === 'failed'
+                      ? 'Tabak analizi tamamlanamadı'
                       : pendingAnalysis.plateName
                       ? pendingAnalysis.plateName
                       : pendingAnalysis.detectedFoods &&
@@ -388,6 +403,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                   <Text style={styles.bgAnalysisSub}>
                     {pendingAnalysis.status === 'analyzing'
                       ? 'Beklemeden günlüğünüzde gezinmeye devam edebilirsiniz.'
+                      : pendingAnalysis.status === 'failed'
+                      ? pendingAnalysis.errorMessage ||
+                        'Sunucuya ulaşılamadı veya görsel işlenemedi. Tekrar deneyin.'
                       : 'Porsiyonları incelemek ve günlüğe kaydetmek için dokunun.'}
                   </Text>
                 </View>
@@ -400,6 +418,20 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                   <AppIcon name="x" size={16} color={theme.textMuted} />
                 </TouchableOpacity>
               </View>
+
+              {pendingAnalysis.status === 'failed' && (
+                <TouchableOpacity
+                  style={styles.bgRetryButton}
+                  onPress={() => {
+                    clearPendingAnalysis();
+                    onNavigate?.('camera');
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <AppIcon name="refresh" size={14} color="#FFFFFF" strokeWidth={2.4} />
+                  <Text style={styles.bgReviewButtonText}>Tekrar Dene (Kamera)</Text>
+                </TouchableOpacity>
+              )}
 
               {pendingAnalysis.status === 'ready' && (
                 <TouchableOpacity
@@ -452,9 +484,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                 size={14}
                 color={
                   summary.healthScore >= 80
-                    ? theme.primary
+                    ? isDarkMode
+                      ? '#6EE7B7'
+                      : theme.primary
                     : summary.healthScore >= 50
-                    ? Colors.warning
+                    ? isDarkMode
+                      ? '#FCD34D'
+                      : '#B45309'
+                    : isDarkMode
+                    ? '#FCA5A5'
                     : Colors.danger
                 }
               />
@@ -487,20 +525,31 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
           {/* Primary Action Row: Yeni Plan Oluştur + Danışmana Sor */}
           <View style={styles.primaryActionsRow}>
             <TouchableOpacity
-              style={styles.newPlanActionBtn}
+              style={[
+                styles.newPlanActionBtn,
+                dietPlanStatus === 'generating' && styles.newPlanActionBtnDisabled,
+              ]}
               onPress={() => {
+                if (dietPlanStatus === 'generating') return;
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                 setIsNewPlanSheetOpen(true);
               }}
+              disabled={dietPlanStatus === 'generating'}
               activeOpacity={0.85}
             >
-              <AppIcon name="sparkles" size={16} color={theme.textInverse} />
-              <Text style={styles.newPlanActionText}>Yeni Plan Oluştur</Text>
+              {dietPlanStatus === 'generating' ? (
+                <ActivityIndicator size="small" color={theme.textInverse} />
+              ) : (
+                <AppIcon name="sparkles" size={16} color={theme.textInverse} />
+              )}
+              <Text style={styles.newPlanActionText}>
+                {dietPlanStatus === 'generating' ? 'Oluşturuluyor...' : 'Yeni Plan Oluştur'}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.askCoachActionBtn}
-              onPress={handleAskConsultant}
+              onPress={() => handleAskConsultant()}
               activeOpacity={0.85}
             >
               <AppIcon
@@ -533,6 +582,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
               todayMeals={todayMeals}
               todayCompletions={todayCompletions}
               isDarkMode={isDarkMode}
+              onAskDietitian={(prompt) => handleAskConsultant(prompt)}
             />
           )}
 
@@ -555,6 +605,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                 <Text style={styles.cardSubtitle}>
                   Kalan: {summary.remainingCalories} kcal • Hedef: {userProfile.targetCalories} kcal
                 </Text>
+                {activeDietPlan &&
+                  Math.round(activeDietPlan.targetKcal) !==
+                    Math.round(userProfile.targetCalories) && (
+                    <Text style={styles.planTargetDiffNote}>
+                      Aktif plan hedefi: {Math.round(activeDietPlan.targetKcal)} kcal
+                    </Text>
+                  )}
               </View>
               <View style={styles.percentBadge}>
                 <Text style={styles.percentText}>%{summary.calorieProgressPercent}</Text>
@@ -624,6 +681,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                     style={styles.waterBtnPrimary}
                     onPress={() => handleWaterAdjust(250)}
                     activeOpacity={0.8}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     <Text style={styles.waterBtnPrimaryText}>+250</Text>
                   </TouchableOpacity>
@@ -631,6 +689,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
                     style={styles.waterBtnSecondary}
                     onPress={() => handleWaterAdjust(500)}
                     activeOpacity={0.8}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     <Text style={styles.waterBtnSecondaryText}>+500</Text>
                   </TouchableOpacity>
@@ -703,7 +762,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
             <MealSection
               title="Kahvaltı"
-              icon="🌅"
               mealType="breakfast"
               meals={todayMeals.filter((m) => m.mealType === 'breakfast')}
               onDeleteMeal={handleDeleteMeal}
@@ -713,7 +771,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
             <MealSection
               title="Öğle Yemeği"
-              icon="☀️"
               mealType="lunch"
               meals={todayMeals.filter((m) => m.mealType === 'lunch')}
               onDeleteMeal={handleDeleteMeal}
@@ -723,7 +780,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
             <MealSection
               title="Akşam Yemeği"
-              icon="🌙"
               mealType="dinner"
               meals={todayMeals.filter((m) => m.mealType === 'dinner')}
               onDeleteMeal={handleDeleteMeal}
@@ -733,7 +789,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
 
             <MealSection
               title="Ara Öğün"
-              icon="🍏"
               mealType="snack"
               meals={todayMeals.filter((m) => m.mealType === 'snack')}
               onDeleteMeal={handleDeleteMeal}
@@ -779,6 +834,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) 
             setIsPendingModalOpen(false);
             clearPendingAnalysis();
           }}
+          onAskDietitian={() => onNavigate?.('chat')}
         />
       )}
 
@@ -922,6 +978,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       borderRadius: BorderRadius.lg,
       ...Shadows.glow,
     },
+    newPlanActionBtnDisabled: {
+      opacity: 0.65,
+    },
     newPlanActionText: {
       ...Typography.captionBold,
       fontSize: 13,
@@ -999,6 +1058,13 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     cardSubtitle: {
       ...Typography.tiny,
       color: theme.textMuted,
+      marginTop: 2,
+    },
+    planTargetDiffNote: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '700',
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
       marginTop: 2,
     },
     percentBadge: {
@@ -1203,6 +1269,10 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       borderColor: '#10B981',
       backgroundColor: isDarkMode ? '#064E3B20' : '#ECFDF5',
     },
+    bgAnalysisCardFailed: {
+      borderColor: Colors.danger,
+      backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.14)' : '#FEF2F2',
+    },
     bgAnalysisRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -1256,6 +1326,16 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexDirection: 'row',
       gap: 6,
       backgroundColor: '#10B981',
+      borderRadius: BorderRadius.lg,
+      paddingVertical: Spacing.sm,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: Spacing.sm,
+    },
+    bgRetryButton: {
+      flexDirection: 'row',
+      gap: 6,
+      backgroundColor: Colors.danger,
       borderRadius: BorderRadius.lg,
       paddingVertical: Spacing.sm,
       alignItems: 'center',

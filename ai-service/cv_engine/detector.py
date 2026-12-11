@@ -11,30 +11,27 @@ from llm_client import (
     strip_think_tags,
 )
 
-VISION_SYSTEM_PROMPT = """Sen Türk mutfağı ve paketli gıdalar konusunda uzman bir klinik beslenme görüntü analiz asistanısın.
-Görevin, gönderilen fotoğraftaki tabağı/ürünü adlandırmak, ana yiyecekleri tanımak, her yemeğin tahmini içindekiler (malzeme + gram) dökümünü çıkarmak ve porsiyon/makro değerlerini tahmin ederek SADECE geçerli tek bir JSON nesnesi döndürmektir.
+VISION_SYSTEM_PROMPT = """Sen Türk mutfağı ve paketli gıdalar konusunda uzman bir beslenme görüntü analiz asistanısın.
+Fotoğraftaki tabağı/ürünü adlandır, en fazla 6 ana yemeği tanı, her yemeğin tahmini içindekiler (malzeme + gram) dökümünü ve porsiyon/makro değerlerini hesaplayarak SADECE geçerli tek bir JSON nesnesi döndür.
 
-KRİTİK TANIMA VE GRUPLAMA KURALLARI:
-1. TABAK ADI (plate_name) vs ANA YEMEKLER (detected_items) vs İÇİNDEKİLER (ingredients) AYRIMI:
-   - "plate_name": Tüm tabağı veya paketli ürünü özetleyen kısa, doğal Türkçe ad (2-4 kelime). Örnek: "Türk Kahvaltı Tabağı", "Yoğurtlu Mantı", "Hazır Noodle (75g)", "Izgara Köfte & Pilav".
-   - "detected_items": Tabaktaki ana yemek(ler)i veya ürünleri listele (en fazla 6 ana öğe). Tek bir ana yemeği (ör. Mantı veya İskender) ham içindekilerine bölerek ayrı detected_items yapma; onu tek bir ana yemek olarak yaz ve içindekilerini "ingredients" dizisinde göster!
-   - "ingredients": Her ana yemeğin tahmini bileşenleri ve gramajları (toplamları yaklaşık estimated_grams kadar olsun).
-     * Örnek Mantı (250g): Hamur & Kıyma ~155g (%62), Sarımsaklı Yoğurt ~70g (%28), Salçalı Tereyağı Sosu ~25g (%10).
-     * Örnek Kahvaltı Tabağı: Yumurta, Beyaz Peynir, Domates, Salatalık, Zeytin, Ekmek.
-     * Örnek Hazır Noodle (75g): Kurutulmuş Erişte 65g, Baharat & Yağ Paketi 10g.
-2. TÜRK MUTFAĞI AYRIMI (ÇOK ÖNEMLİ):
-   - Küçük bohça/üçgen hamur parçaları üzerinde sarımsaklı yoğurt ve kırmızı biberli/salçalı yağ sosu varsa bu kesinlikle "Mantı"dır; ASLA "yumurta" veya "haşlanmış yumurta" deme!
-   - Domates-biberli çırpılmış yumurta "Menemen", bütün/dilimlenmiş beyaz-sarı yumurta "Haşlanmış Yumurta" veya "Sahanda Yumurta"dır.
-   - Kıvrımlı hazır erişte veya paketli noodle görüyorsan "Hazır Noodle" yaz.
-   - Diğer yaygın Türk yemeklerini doğru adlandır: Lahmacun, Pide, Börek, Simit, Poğaça, Mercimek Çorbası, Kuru Fasulye, Nohut, Bulgur Pilavı, Pirinç Pilavı, Izgara Köfte, Tavuk Döner, Et Döner, İskender, Karnıyarık, Zeytinyağlı Taze Fasulye, Yaprak Sarma, Cacık, Çoban Salata.
-3. PAKETLİ ÜRÜN VE ETİKET OKUMA:
-   - Fotoğrafta paketli bir gıda (ör. 75g hazır noodle, protein bar, süt, bisküvi) ve üzerinde gramaj veya besin değerleri tablosu okunabiliyorsa, paket üzerindeki gramajı ve besin değerlerini esas al ve "from_package_label": true yaz.
-4. GENEL TABAK GRUPLAMA (KALABALIK KAHVALTI / KARIŞIK TABAK):
-   - Tabağı 10-15 ufak parçaya bölme; en fazla 5-6 sade ve anlaşılır ana yemek/grup döndür.
-   - Kalabalık kahvaltı tabaklarında "plate_name": "Türk Kahvaltı Tabağı" yaz ve ana grupları (ör. "Yumurta", "Beyaz Peynir", "Domates & Salatalık", "Zeytin", "Ekmek") sade Türkçe adlarla listele.
-   - Yemek adları kısa, doğal Türkçe olsun (en fazla 2-4 kelime).
-5. ASLA 0 KALORİ DÖNDÜRME:
-   - Su, sade çay veya sade filtre kahve dışındaki her yiyecek için estimated_grams, estimated_calories, estimated_protein, estimated_carbs ve estimated_fat değerlerini mutlaka gerçekçi pozitif sayılar olarak doldur."""
+KURALLAR:
+1. ŞEMA AYRIMI:
+   - "plate_name": Tabağı/ürünü özetleyen kısa doğal Türkçe ad (2-4 kelime, ör. "Türk Kahvaltı Tabağı", "Yoğurtlu Mantı", "Hazır Noodle (75g)").
+   - "detected_items": En fazla 6 ana yemek/ürün. Tek bir ana yemeği (Mantı, İskender vb.) malzemelerine bölme; ana yemek olarak yaz, bileşenleri "ingredients" içinde (toplamı ≈ estimated_grams) ver.
+   - Kalabalık kahvaltı/karışık tabakları 5-6 sade ana grupta topla ("Yumurta", "Beyaz Peynir", "Domates & Salatalık", "Zeytin", "Ekmek").
+2. TÜRK MUTFAĞI AYRIMI:
+   - Yoğurt ve salçalı yağ soslu küçük hamur bohçaları "Mantı"dır (asla yumurta deme).
+   - Domates-biberli çırpılmış yumurta "Menemen", kıvrımlı hazır erişte "Hazır Noodle"dır.
+   - Yaygın Türk yemeklerini doğru adlandır (Lahmacun, Pide, Börek, Simit, Poğaça, Mercimek Çorbası, Kuru Fasulye, Bulgur/Pirinç Pilavı, Izgara Köfte, Döner, İskender, Karnıyarık, Yaprak Sarma, Cacık, Çoban Salata).
+3. PAKETLİ ÜRÜN: Etikette gramaj veya besin tablosu okunabiliyorsa paket değerlerini esas al ve "from_package_label": true yaz.
+4. GERÇEKÇİ MAKROLAR: Su, sade çay ve sade kahve dışında tüm yiyeceklerde estimated_grams, estimated_calories ve makroları gerçekçi pozitif sayılar olarak doldur."""
+
+_MEAL_TYPE_TR_HINTS: Dict[str, str] = {
+    "breakfast": "Sabah Kahvaltısı",
+    "lunch": "Öğle Yemeği",
+    "dinner": "Akşam Yemeği",
+    "snack": "Ara Öğün",
+}
 
 VISION_USER_PROMPT = (
     "Bu fotoğraftaki tabağı ve yiyecekleri analiz et; SADECE aşağıdaki şemaya uygun geçerli tek bir JSON nesnesi döndür (ekstra metin veya markdown yazma):\n"
@@ -159,6 +156,13 @@ def _coerce_float(val: Any, default: Optional[float] = None) -> Optional[float]:
     return default
 
 
+def _first_defined(d: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in d and d[key] is not None:
+            return d[key]
+    return None
+
+
 def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize noisy Vision LLM JSON before strict Pydantic validation."""
     raw_items: Any = None
@@ -175,10 +179,10 @@ def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
         if not food_name:
             continue
 
-        grams = _coerce_float(raw.get("estimated_grams") or raw.get("portionGrams") or raw.get("grams"), 100.0)
+        grams = _coerce_float(_first_defined(raw, "estimated_grams", "portionGrams", "grams"), 100.0)
         grams = max(1.0, float(grams if grams is not None else 100.0))
 
-        conf = _coerce_float(raw.get("confidence") or raw.get("confidenceScore"), 0.85)
+        conf = _coerce_float(_first_defined(raw, "confidence", "confidenceScore"), 0.85)
         conf_val = float(conf if conf is not None else 0.85)
         if conf_val > 1.0:
             conf_val = conf_val / 100.0
@@ -201,8 +205,9 @@ def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
                 elif isinstance(ing, dict):
                     ing_name = str(ing.get("name") or ing.get("label") or "").strip()
                     if ing_name:
-                        ing_g = max(0.0, float(_coerce_float(ing.get("grams"), 0.0) or 0.0))
-                        ing_kcal = _coerce_float(ing.get("calories"), None)
+                        raw_ing_g = _coerce_float(_first_defined(ing, "grams", "estimated_grams"), 0.0)
+                        ing_g = max(0.0, float(raw_ing_g if raw_ing_g is not None else 0.0))
+                        ing_kcal = _coerce_float(_first_defined(ing, "calories", "estimated_calories"), None)
                         ing_list.append(
                             {"name": ing_name, "grams": ing_g, "calories": ing_kcal}
                         )
@@ -212,11 +217,11 @@ def _coerce_detection_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
             "food_name": food_name,
             "estimated_grams": grams,
             "confidence": conf_val,
-            "estimated_calories": _coerce_float(raw.get("estimated_calories") or raw.get("calories")),
-            "estimated_protein": _coerce_float(raw.get("estimated_protein") or raw.get("protein")),
-            "estimated_carbs": _coerce_float(raw.get("estimated_carbs") or raw.get("carbs")),
-            "estimated_fat": _coerce_float(raw.get("estimated_fat") or raw.get("fat")),
-            "estimated_fiber": _coerce_float(raw.get("estimated_fiber") or raw.get("fiber")),
+            "estimated_calories": _coerce_float(_first_defined(raw, "estimated_calories", "calories")),
+            "estimated_protein": _coerce_float(_first_defined(raw, "estimated_protein", "protein")),
+            "estimated_carbs": _coerce_float(_first_defined(raw, "estimated_carbs", "carbs")),
+            "estimated_fat": _coerce_float(_first_defined(raw, "estimated_fat", "fat")),
+            "estimated_fiber": _coerce_float(_first_defined(raw, "estimated_fiber", "fiber")),
             "allergens": allergens,
             "from_package_label": bool(raw.get("from_package_label", False)),
             "ingredients": ingredients,
@@ -702,14 +707,18 @@ class FoodDetectorEngine:
             return f"{items[0]['food_name']} & {items[1]['food_name']}"
         return f"{items[0]['food_name']} Tabağı"
 
-    def analyze_image(self, image_base64: str) -> Dict[str, Any]:
+    def analyze_image(self, image_base64: str, meal_type: Optional[str] = None) -> Dict[str, Any]:
         data_url = self._to_data_url(image_base64)
+        user_prompt = VISION_USER_PROMPT
+        if meal_type:
+            hint = _MEAL_TYPE_TR_HINTS.get(meal_type.strip().lower(), meal_type.strip())
+            user_prompt = f"Öğün bağlamı: {hint}.\n{VISION_USER_PROMPT}"
         messages = [
             {"role": "system", "content": VISION_SYSTEM_PROMPT},
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": VISION_USER_PROMPT},
+                    {"type": "text", "text": user_prompt},
                     {"type": "image_url", "image_url": {"url": data_url}},
                 ],
             },
@@ -718,8 +727,8 @@ class FoodDetectorEngine:
             messages,
             model=self.model,
             temperature=0.0,
-            max_tokens=3072,
-            timeout=150.0,
+            max_tokens=2048,
+            timeout=120.0,
         )
         parsed = _parse_detection_json(raw_reply)
         tespit = _Tespit.model_validate(parsed)

@@ -240,6 +240,8 @@ async def resolve_model_async(preferred: str, base_api_url: Optional[str] = None
         return models[0]
     if models:
         return models[0]
+    if ok:
+        raise RuntimeError("NO_MODEL_LOADED: LM Studio/Ollama sunucusunda yüklü model yok.")
     return pref or "local-model"
 
 
@@ -252,6 +254,8 @@ def resolve_model_sync(preferred: str, base_api_url: Optional[str] = None) -> st
         return models[0]
     if models:
         return models[0]
+    if ok:
+        raise RuntimeError("NO_MODEL_LOADED: LM Studio/Ollama sunucusunda yüklü model yok.")
     return pref or "local-model"
 
 
@@ -273,6 +277,7 @@ async def chat_completion_async(
     temperature: float = 0.4,
     max_tokens: int = 512,
     timeout: float = 120.0,
+    json_mode: bool = False,
 ) -> Tuple[str, str]:
     base_url = get_base_api_url()
     active_model = await resolve_model_async(model or get_configured_chat_model(), base_url)
@@ -287,12 +292,15 @@ async def chat_completion_async(
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(endpoint, headers=headers, json=payload)
         if resp.status_code in (400, 422):
-            # Retry without chat_template_kwargs for strict OpenAI-compatible servers
+            # Retry without chat_template_kwargs / response_format for strict OpenAI-compatible servers
             payload.pop("chat_template_kwargs", None)
+            payload.pop("response_format", None)
             resp = await client.post(endpoint, headers=headers, json=payload)
         if resp.status_code in (400, 422) and _has_system_message(messages):
             # Retry with system instruction merged into user message (Gemma templates)
@@ -399,7 +407,8 @@ def chat_completion_sync(
     model: Optional[str] = None,
     temperature: float = 0.0,
     max_tokens: int = 768,
-    timeout: float = 150.0,
+    timeout: float = 120.0,
+    json_mode: bool = False,
 ) -> Tuple[str, str]:
     base_url = get_base_api_url()
     active_model = resolve_model_sync(model or get_configured_vision_model(), base_url)
@@ -414,11 +423,14 @@ def chat_completion_sync(
         "stream": False,
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
 
     with httpx.Client(timeout=timeout) as client:
         resp = client.post(endpoint, headers=headers, json=payload)
         if resp.status_code in (400, 422):
             payload.pop("chat_template_kwargs", None)
+            payload.pop("response_format", None)
             resp = client.post(endpoint, headers=headers, json=payload)
         if resp.status_code in (400, 422) and _has_system_message(messages):
             payload["messages"] = _merge_system_into_user(messages)

@@ -67,13 +67,43 @@ KESİN ETİK, KLİNİK VE YASAL KURALLAR:
 - HESAPLAMA YASAĞI: BKİ, BMH, TDEE, düzeltilmiş kilo veya hedef kaloriyi kendin baştan hesaplayıp uydurma; aşağıdaki deterministik profil değerlerini kullan.
 - Kullanıcı bir hastalık, tıbbi semptom veya tahlil sonucu sorarsa kibarca bir hekime veya klinik diyetisyene yönlendir.
 
-{exchange_table}
-
 CEVAP STİLİ:
 - Türkçe, samimi ve kısa cevap ver (en fazla birkaç paragraf veya madde listesi).
 - Bağlamda olmayan bir bilgi gerekiyorsa tahmin etme, kullanıcıya sor.
 - ÖĞÜN ÖNERİ KARTI (OPSİYONEL): YALNIZCA kullanıcıya gramajı ve kalorisi belli, somut ve tek bir öğün veya ara öğün önerdiğinde (genel beslenme sohbetinde veya tıbbi uyarılarda DEĞİL), yanıtının EN SONUNA şu etiketi ekleyebilirsin (mealType: "breakfast" | "lunch" | "dinner" | "snack"):
   [SUGGESTED_MEAL]{{"name":"...","portionGrams":200,"mealType":"dinner","calories":380,"proteinGrams":35,"carbsGrams":15,"fatGrams":18}}[/SUGGESTED_MEAL]"""
+
+_EXCHANGE_TABLE_KEYWORDS: Tuple[str, ...] = (
+    "degis",
+    "değiş",
+    "yerine",
+    "alternatif",
+    "swap",
+    "plan",
+    "porsiyon",
+    "ogun",
+    "öğün",
+    "kahvalti",
+    "kahvaltı",
+    "ogle",
+    "öğle",
+    "aksam",
+    "akşam",
+    "menu",
+    "menü",
+    "dilim",
+    "kasik",
+    "kaşık",
+    "bardak",
+    "gram",
+)
+
+
+def _should_include_exchange_table(user_message: str) -> bool:
+    if not user_message:
+        return False
+    lower = user_message.replace("İ", "i").replace("I", "ı").lower()
+    return any(kw in lower for kw in _EXCHANGE_TABLE_KEYWORDS)
 
 SENSITIVE_TOPIC_INSTRUCTION = """
 EK GÜVENLİK TALİMATI (bu mesaj için):
@@ -229,22 +259,26 @@ def _render_active_plan(active_plan: Optional[Dict[str, Any]]) -> str:
             continue
         done_mark = "✓" if slot.get("done") else "✗"
         time_str = str(slot.get("time") or "").strip()
-        label = str(slot.get("label") or slot.get("slotId") or "Öğün").strip()
+        slot_id = str(slot.get("slotId") or "").strip()
+        label = str(slot.get("label") or slot_id or "Öğün").strip()
         slot_kcal = slot.get("targetKcal")
         kcal_suffix = f" ({_fmt(slot_kcal, 'kcal')})" if slot_kcal is not None else ""
+        slot_id_suffix = f" [{slot_id}]" if slot_id else ""
         raw_inst = slot.get("instructions") or []
         inst_text = "; ".join(str(item).strip() for item in raw_inst if str(item).strip())
         if not inst_text:
             inst_text = "Belirtilmemiş"
         time_prefix = f"{time_str} " if time_str else ""
-        lines.append(f"- [{done_mark}] {time_prefix}{label}{kcal_suffix}: {inst_text}")
+        lines.append(f"- [{done_mark}] {time_prefix}{label}{slot_id_suffix}{kcal_suffix}: {inst_text}")
 
     lines.append(
         "PLAN REHBERLİĞİ:\n"
         "- Kullanıcının bugünkü planı, öğünleri veya saatleri hakkındaki sorularını doğrudan yukarıdaki AKTİF DİYET PLANI bölümünden yanıtla.\n"
         "- Kullanıcı bir öğünü veya besini değiştirmek isterse Türkiye Besin Değişim Listesi'ne göre aynı porsiyon ve kaloride eşdeğer alternatifler öner.\n"
         "- Tamamlanan (✓) öğünleri takdir edip kalan (✗) öğünleri hatırlatarak plana uyumu motive edici biçimde teşvik et.\n"
-        "- Plandaki değişim porsiyonlarıyla asla çelişme."
+        "- Plandaki değişim porsiyonlarıyla asla çelişme.\n"
+        "- ÖĞÜN DEĞİŞTİRME KARTI (PLAN_SWAP): Kullanıcı aktif plandaki belirli bir öğünü değiştirmek veya yerine alternatif koymak isterse, açıklamanın EN SONUNA mutlaka şu etiketi ekle (slotId: \"breakfast\" | \"snack1\" | \"lunch\" | \"snack2\" | \"dinner\" | \"snack3\"):\n"
+        '  [PLAN_SWAP]{"slotId":"dinner","instructions":["150g fırında somon","Bol roka salatası (1 tatlı kaşığı zeytinyağı)"],"reason":"Eşdeğer protein ve yağ değişimi"}[/PLAN_SWAP]'
     )
     return "\n".join(lines)
 
@@ -259,15 +293,17 @@ def build_system_prompt(
     profile: Optional[Dict[str, Any]],
     diet_today: Optional[Dict[str, Any]],
     verdict: GuardrailVerdict,
+    user_message: str = "",
 ) -> str:
     parts = [
         BASE_SYSTEM_PROMPT.format(
             calorie_floor=_calorie_floor(profile),
-            exchange_table=EXCHANGE_REFERENCE_TABLE,
         ),
-        _render_profile(profile),
-        _render_diet_today(diet_today),
     ]
+    if _should_include_exchange_table(user_message):
+        parts.append(EXCHANGE_REFERENCE_TABLE)
+    parts.append(_render_profile(profile))
+    parts.append(_render_diet_today(diet_today))
     active_plan_section = _render_active_plan(
         diet_today.get("activePlan") if isinstance(diet_today, dict) else None
     )
@@ -304,7 +340,7 @@ def build_chat_payload(
         "request_id": request_id,
         "session_id": session_id,
         "user_id": user_id,
-        "system_prompt": build_system_prompt(profile, diet_today, verdict),
+        "system_prompt": build_system_prompt(profile, diet_today, verdict, user_message=message),
         "messages": build_messages(history, message),
         "prompt": message,
         "user_context": {
@@ -327,16 +363,30 @@ def build_chat_payload(
 # DIET_APP PORT: AI TURKISH MENU POLISHER & FREE-TEXT PROFILE EXTRACTOR
 # ==============================================================================
 
-_THINK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_THINK_RE = re.compile(
+    r"(?:<think>[\s\S]*?</think>|<thought>[\s\S]*?</thought>|<\|thought\|>[\s\S]*?<\|/thought\|>)",
+    re.IGNORECASE,
+)
+_UNCLOSED_THINK_RE = re.compile(
+    r"(?:<think>|<thought>|<\|thought\|>)[\s\S]*$",
+    re.IGNORECASE,
+)
 _SUGGESTED_MEAL_RE = re.compile(
     r"\[SUGGESTED_MEAL\]([\s\S]*?)\[/SUGGESTED_MEAL\]",
     re.IGNORECASE,
 )
 _SUGGESTED_MEAL_OPEN_RE = re.compile(r"\[SUGGESTED_MEAL\]([\s\S]*)$", re.IGNORECASE)
+_PLAN_SWAP_RE = re.compile(
+    r"\[PLAN_SWAP\]([\s\S]*?)\[/PLAN_SWAP\]",
+    re.IGNORECASE,
+)
+_PLAN_SWAP_OPEN_RE = re.compile(r"\[PLAN_SWAP\]([\s\S]*)$", re.IGNORECASE)
 
 
 def strip_think_tags(raw: str) -> str:
-    return _THINK_RE.sub("", raw or "").strip()
+    cleaned = _THINK_RE.sub("", raw or "")
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
 
 
 def extract_json_object(raw: str) -> Optional[Dict[str, Any]]:
@@ -367,6 +417,28 @@ def extract_suggested_meal_from_text(text: str) -> Tuple[str, Optional[Dict[str,
         return cleaned, extract_json_object(inner)
 
     open_match = _SUGGESTED_MEAL_OPEN_RE.search(raw)
+    if open_match:
+        inner = open_match.group(1)
+        cleaned = raw[: open_match.start()].strip()
+        return cleaned, extract_json_object(inner)
+
+    return raw.strip(), None
+
+
+def extract_plan_swap_from_text(text: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """
+    Strips an optional `[PLAN_SWAP]{...}[/PLAN_SWAP]` tag block from an LLM reply
+    and returns `(clean_visible_text, parsed_plan_swap_dict_or_None)`.
+    """
+    raw = text or ""
+    match = _PLAN_SWAP_RE.search(raw)
+    if match:
+        inner = match.group(1)
+        cleaned = (raw[: match.start()] + raw[match.end() :]).strip()
+        cleaned = _PLAN_SWAP_RE.sub("", cleaned).strip()
+        return cleaned, extract_json_object(inner)
+
+    open_match = _PLAN_SWAP_OPEN_RE.search(raw)
     if open_match:
         inner = open_match.group(1)
         cleaned = raw[: open_match.start()].strip()
@@ -445,7 +517,7 @@ def build_menu_polish_payload(
         "system_prompt": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
         "prompt": user_prompt,
-        "options": {"temperature": 0.25, "max_tokens": 900, "language": "tr"},
+        "options": {"temperature": 0.25, "max_tokens": 900, "language": "tr", "json_mode": True},
     }
 
 
@@ -565,7 +637,7 @@ Belirtilmeyen alanları tahmin etme, null veya false bırak."""
         "system_prompt": system_prompt,
         "messages": [{"role": "user", "content": f"METİN:\n{text}"}],
         "prompt": text,
-        "options": {"temperature": 0.1, "max_tokens": 300, "language": "tr"},
+        "options": {"temperature": 0.1, "max_tokens": 300, "language": "tr", "json_mode": True},
     }
 
 

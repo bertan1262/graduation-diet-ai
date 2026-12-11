@@ -63,9 +63,15 @@ class DietaryChatbotService:
         messages: List[Dict[str, str]],
         system_prompt: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
+        json_mode: bool = False,
     ) -> Dict[str, Any]:
-        sistem = _build_system_prompt(system_prompt)
-        tum_mesajlar = [{"role": "system", "content": sistem}] + messages
+        effective_json_mode = bool(json_mode or (options or {}).get("json_mode"))
+        if effective_json_mode:
+            sistem = (system_prompt or "").strip()
+            tum_mesajlar = ([{"role": "system", "content": sistem}] if sistem else []) + list(messages)
+        else:
+            sistem = _build_system_prompt(system_prompt)
+            tum_mesajlar = [{"role": "system", "content": sistem}] + list(messages)
         temperature, max_tokens = _resolve_options(options)
 
         content, used_model = await chat_completion_async(
@@ -73,6 +79,7 @@ class DietaryChatbotService:
             model=self.model,
             temperature=temperature,
             max_tokens=max_tokens,
+            json_mode=effective_json_mode,
         )
 
         return {

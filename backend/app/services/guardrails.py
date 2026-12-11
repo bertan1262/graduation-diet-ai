@@ -13,6 +13,7 @@ Two levels:
 Matching is accent/case-insensitive for Turkish ("İLAÇ", "ilac", "İlaç" all match).
 """
 
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import List
@@ -96,3 +97,20 @@ def evaluate_message(message: str) -> GuardrailVerdict:
         return GuardrailVerdict(blocked=False, sensitive=True, matched_keywords=sensitive_hits)
 
     return GuardrailVerdict()
+
+
+_DANGEROUS_LOW_KCAL_RE = re.compile(
+    r"\b([3-9]\d{2}|10\d{2}|11\d{2})\s*kcal\s*(diyet|plan|hedef|öner|uygula|yeterli)",
+    re.IGNORECASE,
+)
+_RX_DOSING_RE = re.compile(
+    r"\b(metformin|insülin|ozempic|wegovy|saxenda|orlistat)\s+\d+\s*(mg|ml|ünite)",
+    re.IGNORECASE,
+)
+
+
+def check_response_safety(reply: str) -> bool:
+    """Return True if an assistant reply contains unsafe low-calorie or Rx dosing advice."""
+    if not reply:
+        return False
+    return bool(_DANGEROUS_LOW_KCAL_RE.search(reply) or _RX_DOSING_RE.search(reply))

@@ -1,6 +1,6 @@
 from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DietPlanSlotId = Literal["breakfast", "snack1", "lunch", "snack2", "dinner", "snack3"]
 
@@ -49,3 +49,17 @@ class DietPlanRegenerateSlotRequest(BaseModel):
     plan: DietPlan
     slot_id: DietPlanSlotId
     style_note: Optional[str] = Field(default=None, max_length=200)
+
+
+class DietPlanPatchSlotRequest(BaseModel):
+    plan_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    slot_id: DietPlanSlotId
+    instructions: List[str] = Field(..., min_length=1, max_length=15)
+
+    @field_validator("instructions")
+    @classmethod
+    def _validate_non_empty_instructions(cls, v: List[str]) -> List[str]:
+        cleaned = [str(item).strip() for item in v if str(item).strip()]
+        if not cleaned:
+            raise ValueError("instructions must contain at least one non-empty item")
+        return cleaned

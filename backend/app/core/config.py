@@ -32,16 +32,16 @@ class Settings(BaseSettings):
     AI_CHAT_PATH: str = "/api/v1/llm/chat"
     AI_DETECT_PATH: str = "/api/v1/cv/detect"
     # Local LLMs (e.g. 12B models on Apple Silicon / CPU) can take 20-90s+, especially with vision.
-    AI_SERVICE_TIMEOUT_SECONDS: float = 150.0
+    AI_SERVICE_TIMEOUT_SECONDS: float = 135.0
     # When the AI service is down: True -> return a clearly-labelled offline
     # reply / demo detection (good for development), False -> HTTP 503.
     AI_MOCK_FALLBACK: bool = True
     AI_TEMPERATURE: float = 0.4
-    AI_MAX_TOKENS: int = 512
+    AI_MAX_TOKENS: int = 768
 
     # How many previous chat turns (user message + assistant reply pairs)
     # are loaded from MongoDB and sent to the AI service as memory.
-    CHAT_HISTORY_LIMIT: int = 10
+    CHAT_HISTORY_LIMIT: int = 6
 
     CORS_ORIGINS: List[str] = ["*"]
 

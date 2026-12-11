@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -25,11 +25,21 @@ export default function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const hasHydrated = useDietStore((state) => state.hasHydrated);
+  const useMockData = useDietStore((state) => state.useMockData);
+  const refreshSystemHealth = useDietStore((state) => state.refreshSystemHealth);
   const checkAndRollOverDay = useDietStore((state) => state.checkAndRollOverDay);
   const hasCompletedOnboarding = useDietStore((state) => state.hasCompletedOnboarding);
   const setHasCompletedOnboarding = useDietStore((state) => state.setHasCompletedOnboarding);
+  const hasCheckedHealthRef = useRef(false);
   const { todayKey } = useLiveToday();
   const theme = getThemeColors(isDarkMode);
+
+  // Trigger a single live health probe after hydration when not in Demo/Mock mode
+  useEffect(() => {
+    if (!hasHydrated || useMockData || hasCheckedHealthRef.current) return;
+    hasCheckedHealthRef.current = true;
+    void refreshSystemHealth();
+  }, [hasHydrated, useMockData, refreshSystemHealth]);
 
   // Android hardware / gesture back button: return to dashboard tab first
   useEffect(() => {
@@ -104,10 +114,11 @@ export default function App() {
             />
           ) : (
             <>
-              {/* Top Reusable Header with Dark Mode Toggle */}
+              {/* Top Reusable Header with Dark Mode Toggle & Live AI Status */}
               <Header
                 title={getScreenTitle()}
                 onAvatarPress={() => setActiveTab('profile')}
+                onStatusPress={() => setActiveTab('profile')}
               />
 
               {/* Persistent Screen Body: Preserves scroll positions, local form inputs & active day tabs */}
@@ -122,10 +133,11 @@ export default function App() {
                   <CameraScreen
                     isActive={activeTab === 'camera'}
                     onNavigateToDashboard={() => setActiveTab('dashboard')}
+                    onNavigateToChat={() => setActiveTab('chat')}
                   />
                 </View>
                 <View style={[styles.tabContent, activeTab !== 'chat' && styles.hiddenContent]}>
-                  <ChatScreen />
+                  <ChatScreen isActive={activeTab === 'chat'} />
                 </View>
                 <View style={[styles.tabContent, activeTab !== 'profile' && styles.hiddenContent]}>
                   <ProfileScreen />

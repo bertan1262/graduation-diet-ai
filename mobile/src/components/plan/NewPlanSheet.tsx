@@ -48,7 +48,6 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
   const [selectedKcalOverride, setSelectedKcalOverride] = useState<number | null>(null);
   const [selectedChips, setSelectedChips] = useState<string[]>([]);
   const [customNote, setCustomNote] = useState('');
-  const [submitting, setSubmitting] = useState(false);
 
   const selectedKcal = selectedKcalOverride ?? defaultPreset;
 
@@ -59,7 +58,6 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
   };
 
   const handleRequestClose = () => {
-    if (busy) return;
     resetForm();
     onClose();
   };
@@ -71,9 +69,9 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
     );
   };
 
-  const busy = isGenerating || submitting;
+  const busy = isGenerating;
 
-  const handleGenerate = async () => {
+  const handleGenerate = () => {
     if (busy) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const parts = [...selectedChips];
@@ -82,18 +80,14 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
       parts.push(trimmedCustom);
     }
     const combinedNote = parts.join(', ').slice(0, 200).trim();
+    const targetKcal = selectedKcal;
 
-    setSubmitting(true);
-    try {
-      await onSubmit({
-        targetKcal: selectedKcal,
-        styleNote: combinedNote.length > 0 ? combinedNote : undefined,
-      });
-      resetForm();
-      onClose();
-    } finally {
-      setSubmitting(false);
-    }
+    resetForm();
+    onClose();
+    void onSubmit({
+      targetKcal,
+      styleNote: combinedNote.length > 0 ? combinedNote : undefined,
+    });
   };
 
   return (
@@ -139,7 +133,6 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
               <TouchableOpacity
                 style={styles.closeBtn}
                 onPress={handleRequestClose}
-                disabled={busy}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 <AppIcon name="x" size={18} color={theme.textMuted} />

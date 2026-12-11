@@ -15,36 +15,35 @@ import { AppIcon, AppIconName } from '../common/AppIcon';
 
 export interface PromptItem {
   id: string;
-  icon?: string;
-  iconName?: AppIconName;
+  iconName: AppIconName;
   text: string;
 }
 
 const PLAN_PROMPTS: PromptItem[] = [
   { id: 'p1', iconName: 'plan', text: 'Bugünkü planım ne?' },
-  { id: 'p2', iconName: 'sparkles', text: 'Akşam yemeğimi değiştir' },
+  { id: 'p2', iconName: 'refresh', text: 'Akşam yemeğimi değiştir' },
   { id: 'p3', iconName: 'check', text: 'Plana ne kadar uydum?' },
 ];
 
 const MORNING_PROMPTS: PromptItem[] = [
-  { id: 'm1', icon: '🍳', text: 'Kahvaltıda ne önerirsin?' },
-  { id: 'm2', icon: '🥚', text: 'Güne yüksek proteinle başlama fikirleri' },
-  { id: 'm3', icon: '☕', text: 'Sabah kahvesi kalorisi ve metabolizma' },
-  { id: 'm4', icon: '💧', text: 'Sabah aç karnına ne kadar su içmeliyim?' },
+  { id: 'm1', iconName: 'sun', text: 'Kahvaltıda ne önerirsin?' },
+  { id: 'm2', iconName: 'flame', text: 'Güne yüksek proteinle başlama fikirleri' },
+  { id: 'm3', iconName: 'utensils', text: 'Sabah kahvesi kalorisi ve metabolizma' },
+  { id: 'm4', iconName: 'droplet', text: 'Sabah aç karnına ne kadar su içmeliyim?' },
 ];
 
 const AFTERNOON_PROMPTS: PromptItem[] = [
-  { id: 'a1', icon: '🥗', text: 'Öğle yemeği için hafif ve tok tutan ne var?' },
-  { id: 'a2', icon: '🍗', text: 'Kalan protein hedefimi nasıl tamamlarım?' },
-  { id: 'a3', icon: '🥑', text: 'Tatlı krizini nasıl önlerim?' },
-  { id: 'a4', icon: '📊', text: 'Kalan kalori hakkıma göre ara öğün' },
+  { id: 'a1', iconName: 'leaf', text: 'Öğle yemeği için hafif ve tok tutan ne var?' },
+  { id: 'a2', iconName: 'target', text: 'Kalan protein hedefimi nasıl tamamlarım?' },
+  { id: 'a3', iconName: 'sparkles', text: 'Tatlı krizini nasıl önlerim?' },
+  { id: 'a4', iconName: 'dashboard', text: 'Kalan kalori hakkıma göre ara öğün' },
 ];
 
 const EVENING_PROMPTS: PromptItem[] = [
-  { id: 'e1', icon: '🐟', text: 'Akşam için hafif ne yiyebilirim?' },
-  { id: 'e2', icon: '🌙', text: 'Gece acıkırsam ne atıştırabilirim?' },
-  { id: 'e3', icon: '💧', text: 'Bugünkü su hedefimi tamamlayabildim mi?' },
-  { id: 'e4', icon: '🔥', text: 'Bugünkü kalori ve makro durumum nasıl?' },
+  { id: 'e1', iconName: 'utensils', text: 'Akşam için hafif ne yiyebilirim?' },
+  { id: 'e2', iconName: 'moon', text: 'Gece acıkırsam ne atıştırabilirim?' },
+  { id: 'e3', iconName: 'droplet', text: 'Bugünkü su hedefimi tamamlayabildim mi?' },
+  { id: 'e4', iconName: 'flame', text: 'Bugünkü kalori ve makro durumum nasıl?' },
 ];
 
 const ALL_PROMPTS: PromptItem[] = [
@@ -71,21 +70,28 @@ export const QuickPromptChips: React.FC<QuickPromptChipsProps> = ({
   const { now } = useLiveToday();
 
   // Detect time of day
-  const timeContext = useMemo(() => {
+  const timeContext = useMemo((): {
+    iconName: AppIconName;
+    label: string;
+    prompts: PromptItem[];
+  } => {
     const hour = now.getHours();
     if (hour >= 5 && hour < 12) {
       return {
-        label: '☀️ Sabah Önerileri',
+        iconName: 'sun',
+        label: 'Sabah Önerileri',
         prompts: MORNING_PROMPTS,
       };
     } else if (hour >= 12 && hour < 18) {
       return {
-        label: '🌤️ Gün İçi Rehberi',
+        iconName: 'sun',
+        label: 'Gün İçi Rehberi',
         prompts: AFTERNOON_PROMPTS,
       };
     } else {
       return {
-        label: '🌙 Akşam Rehberi',
+        iconName: 'moon',
+        label: 'Akşam Rehberi',
         prompts: EVENING_PROMPTS,
       };
     }
@@ -127,13 +133,19 @@ export const QuickPromptChips: React.FC<QuickPromptChipsProps> = ({
           }}
           activeOpacity={0.7}
         >
+          <AppIcon
+            name={filterMode === 'auto' ? timeContext.iconName : 'sparkles'}
+            size={12}
+            color={isDarkMode ? '#94A3B8' : '#64748B'}
+            strokeWidth={2.2}
+          />
           <Text
             style={[
               styles.timeBadgeText,
               { color: isDarkMode ? '#94A3B8' : '#64748B' },
             ]}
           >
-            {filterMode === 'auto' ? timeContext.label : '✨ Tümü'}
+            {filterMode === 'auto' ? timeContext.label : 'Tümü'}
           </Text>
         </TouchableOpacity>
 
@@ -156,13 +168,9 @@ export const QuickPromptChips: React.FC<QuickPromptChipsProps> = ({
             disabled={disabled}
             activeOpacity={0.75}
           >
-            {item.iconName ? (
-              <View style={styles.chipIconWrap}>
-                <AppIcon name={item.iconName} size={13} color={theme.primary} strokeWidth={2.2} />
-              </View>
-            ) : (
-              <Text style={styles.chipIcon}>{item.icon}</Text>
-            )}
+            <View style={styles.chipIconWrap}>
+              <AppIcon name={item.iconName} size={13} color={theme.primary} strokeWidth={2.2} />
+            </View>
             <Text
               style={[styles.chipText, { color: theme.textSecondary }]}
               numberOfLines={1}
@@ -187,6 +195,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   timeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     paddingHorizontal: Spacing.sm + 2,
     paddingVertical: 6,
     borderRadius: BorderRadius.full,

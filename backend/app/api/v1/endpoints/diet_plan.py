@@ -10,12 +10,14 @@ from app.models.user import User
 from app.schemas.diet_plan import (
     DietPlan,
     DietPlanGenerateRequest,
+    DietPlanPatchSlotRequest,
     DietPlanRegenerateSlotRequest,
     DietPlanSlot,
 )
 from app.services.diet_plan import (
     generate_daily_diet_plan,
     get_active_diet_plan,
+    patch_active_diet_plan_slot,
     regenerate_diet_plan_slot,
 )
 
@@ -88,5 +90,30 @@ async def regenerate_slot_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Slot '{payload.slot_id}' not found in provided diet plan",
+        )
+    return updated_slot
+
+
+@router.patch("/slot", response_model=DietPlanSlot)
+def patch_slot_endpoint(
+    payload: DietPlanPatchSlotRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DietPlanSlot:
+    """
+    Directly updates a single slot's `instructions` in the authenticated user's active
+    daily diet plan while preserving its exchanges and macro targets (404 if no active plan).
+    """
+    updated_slot = patch_active_diet_plan_slot(
+        db=db,
+        user_id=user.id,
+        slot_id=payload.slot_id,
+        instructions=payload.instructions,
+        plan_id=payload.plan_id,
+    )
+    if updated_slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active diet plan found for this user",
         )
     return updated_slot

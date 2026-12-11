@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
 import { DietPlan, DietPlanSlotId, LoggedMealItem, MealType } from '../../types';
@@ -10,6 +11,7 @@ export interface PlanVsActualCardProps {
   todayMeals: LoggedMealItem[];
   todayCompletions: Partial<Record<DietPlanSlotId, string>>;
   isDarkMode: boolean;
+  onAskDietitian?: (prompt: string) => void;
 }
 
 interface CategoryRow {
@@ -31,11 +33,19 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
   todayMeals,
   todayCompletions,
   isDarkMode,
+  onAskDietitian,
 }) => {
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
-  const { rows, totalPlanned, totalActual, completedSlots, adherencePercent } = useMemo(() => {
+  const {
+    rows,
+    totalPlanned,
+    totalActual,
+    completedSlots,
+    adherencePercent,
+    overCategories,
+  } = useMemo(() => {
     const plannedByType: Record<MealType, number> = {
       breakfast: 0,
       lunch: 0,
@@ -89,14 +99,36 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
     const sumActual = builtRows.reduce((acc, r) => acc + r.actualKcal, 0);
     const doneCount = plan.slots.filter((s) => Boolean(todayCompletions[s.slotId])).length;
 
-    // Adherence %: how closely logged kcal tracks planned kcal (capped 0-100)
-    const rawRatio = sumPlanned > 0 ? sumActual / sumPlanned : 0;
+    // Weighted adherence %: combines per-category calorie accuracy (70%) + completed plan slots (30%)
+    // so logging 1800 kcal in Dinner alone cannot masquerade as 90% adherence.
+    let weightedAccuracySum = 0;
+    let totalWeight = 0;
+    const exceeded: CategoryRow[] = [];
+
+    for (const row of builtRows) {
+      if (row.plannedKcal <= 0) continue;
+      totalWeight += row.plannedKcal;
+      if (row.actualKcal > row.plannedKcal * 1.2) {
+        exceeded.push(row);
+      }
+      const ratio = row.actualKcal / row.plannedKcal;
+      const accuracy =
+        row.actualKcal === 0
+          ? 0
+          : ratio <= 1
+          ? ratio
+          : Math.max(0, 1 - (ratio - 1) * 1.25);
+      weightedAccuracySum += accuracy * row.plannedKcal;
+    }
+
+    const categoryScore = totalWeight > 0 ? (weightedAccuracySum / totalWeight) * 100 : 0;
+    const slotScore =
+      plan.slots.length > 0 ? (doneCount / plan.slots.length) * 100 : categoryScore;
+
     const adherence =
-      sumActual === 0
+      sumActual === 0 && doneCount === 0
         ? 0
-        : rawRatio <= 1
-        ? Math.round(rawRatio * 100)
-        : Math.max(0, Math.round(100 - (rawRatio - 1) * 100));
+        : Math.max(0, Math.min(100, Math.round(categoryScore * 0.7 + slotScore * 0.3)));
 
     return {
       rows: builtRows,
@@ -104,10 +136,26 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
       totalActual: sumActual,
       completedSlots: doneCount,
       adherencePercent: adherence,
+      overCategories: exceeded,
     };
   }, [plan, todayMeals, todayCompletions]);
 
   const isOverTotal = totalPlanned > 0 && totalActual > totalPlanned * 1.1;
+  const shouldShowBalanceCta =
+    Boolean(onAskDietitian) && (adherencePercent < 75 || overCategories.length > 0);
+
+  const handleBalancePress = () => {
+    if (!onAskDietitian) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const overSummary =
+      overCategories.length > 0
+        ? ` Özellikle ${overCategories
+            .map((c) => `${c.label} (${c.actualKcal}/${c.plannedKcal} kcal)`)
+            .join(', ')} hedefi aştı.`
+        : '';
+    const prompt = `Bugünkü plan uyumum %${adherencePercent} (${totalActual}/${totalPlanned} kcal, ${completedSlots}/${plan.slots.length} öğün tamamlandı).${overSummary} Günün geri kalanını dengeli tamamlamak için nasıl bir ayarlama önerirsin?`;
+    onAskDietitian(prompt);
+  };
   const overallBarColor = isOverTotal
     ? Colors.danger
     : adherencePercent >= 75
@@ -249,6 +297,23 @@ export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
           );
         })}
       </View>
+
+      {/* Balance Day CTA when adherence < 75% or any category > 20% over target */}
+      {shouldShowBalanceCta && (
+        <TouchableOpacity
+          style={styles.balanceCtaPill}
+          onPress={handleBalancePress}
+          activeOpacity={0.8}
+        >
+          <AppIcon
+            name="chat"
+            size={14}
+            color={isDarkMode ? '#FCD34D' : '#B45309'}
+            strokeWidth={2.2}
+          />
+          <Text style={styles.balanceCtaText}>Günü Dengele • Danışmana Sor</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 };
@@ -393,5 +458,23 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     actualBar: {
       height: '100%',
       borderRadius: BorderRadius.full,
+    },
+    balanceCtaPill: {
+      marginTop: Spacing.md,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: Spacing.sm + 1,
+      paddingHorizontal: Spacing.md,
+      borderRadius: BorderRadius.full,
+      backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.16)' : '#FEF3C7',
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.4)' : '#FDE68A',
+    },
+    balanceCtaText: {
+      ...Typography.captionBold,
+      fontSize: 12,
+      color: isDarkMode ? '#FCD34D' : '#B45309',
     },
   });

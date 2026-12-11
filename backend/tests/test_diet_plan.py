@@ -24,7 +24,14 @@ from app.services import ai_client
 from app.services.ai_client import AIServiceError, ChatCompletion
 from app.services.chat_history import InMemoryChatHistoryStore, get_chat_store
 from app.services.guardrails import GuardrailVerdict
-from app.services.prompt_builder import build_system_prompt
+from app.services.prompt_builder import (
+    EXCHANGE_REFERENCE_TABLE,
+    build_extract_profile_payload,
+    build_menu_polish_payload,
+    build_system_prompt,
+    extract_plan_swap_from_text,
+    strip_think_tags,
+)
 
 EXPECTED_SLOT_CONTRACT = [
     ("breakfast", "Sabah Kahvaltısı", "08:00"),
@@ -400,3 +407,248 @@ def test_chat_prompt_builder_and_endpoint_include_active_plan(
     assert "AKTİF DİYET PLANI" in captured[0]["system_prompt"]
     assert "[✓] 08:00 Sabah Kahvaltısı" in captured[0]["system_prompt"]
     assert "[✗] 19:00 Akşam Yemeği" in captured[0]["system_prompt"]
+    assert "[PLAN_SWAP]" in captured[0]["system_prompt"]
+    assert EXCHANGE_REFERENCE_TABLE in captured[0]["system_prompt"]
+
+    # Generic message without swap/plan/portion keywords omits the bulky exchange table
+    short_prompt = build_system_prompt(
+        profile=None,
+        diet_today={"targetCalories": 1800},
+        verdict=GuardrailVerdict(blocked=False, sensitive=False, matched_keywords=[]),
+        user_message="Merhaba, günde ne kadar su içmeliyim?",
+    )
+    assert EXCHANGE_REFERENCE_TABLE not in short_prompt
+
+
+def test_patch_diet_plan_slot_endpoint(test_env, monkeypatch: pytest.MonkeyPatch):
+    client, _ = test_env
+
+    # 1. Unauthenticated -> 401
+    unauth = client.patch(
+        "/api/v1/diet-plan/slot",
+        json={"slot_id": "dinner", "instructions": ["150g fırında somon"]},
+    )
+    assert unauth.status_code == 401
+
+    headers = _register_and_onboard(client, "patch_user", "patch@example.com")
+
+    # 2. No active plan -> 404
+    missing = client.patch(
+        "/api/v1/diet-plan/slot",
+        json={"slot_id": "dinner", "instructions": ["150g fırında somon"]},
+        headers=headers,
+    )
+    assert missing.status_code == 404
+
+    async def fail_ai(payload: Dict[str, Any]) -> ChatCompletion:
+        raise AIServiceError("offline")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fail_ai)
+    plan = client.post("/api/v1/diet-plan/generate", json={"target_kcal": 1800}, headers=headers).json()
+    orig_dinner = next(s for s in plan["slots"] if s["slot_id"] == "dinner")
+
+    # 3. Empty instructions or invalid slot_id -> 422
+    assert (
+        client.patch(
+            "/api/v1/diet-plan/slot",
+            json={"slot_id": "dinner", "instructions": ["   "]},
+            headers=headers,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.patch(
+            "/api/v1/diet-plan/slot",
+            json={"slot_id": "midnight", "instructions": ["Elma"]},
+            headers=headers,
+        ).status_code
+        == 422
+    )
+
+    # 4. Valid PATCH updates instructions while preserving exchanges & macros
+    new_inst = [
+        "150g fırında somon",
+        "Bol roka salatası (1 tatlı kaşığı zeytinyağı)",
+    ]
+    res = client.patch(
+        "/api/v1/diet-plan/slot",
+        json={"plan_id": plan["id"], "slot_id": "dinner", "instructions": new_inst},
+        headers=headers,
+    )
+    assert res.status_code == 200
+    patched = res.json()
+    assert patched["slot_id"] == "dinner"
+    assert patched["instructions"] == new_inst
+    assert patched["exchanges"] == orig_dinner["exchanges"]
+    assert patched["target_kcal"] == orig_dinner["target_kcal"]
+    assert patched["protein_g"] == orig_dinner["protein_g"]
+    assert patched["carbs_g"] == orig_dinner["carbs_g"]
+    assert patched["fat_g"] == orig_dinner["fat_g"]
+
+    # Persisted in active plan DB record
+    active = client.get("/api/v1/diet-plan/active", headers=headers).json()
+    saved_dinner = next(s for s in active["slots"] if s["slot_id"] == "dinner")
+    assert saved_dinner["instructions"] == new_inst
+    assert saved_dinner["exchanges"] == orig_dinner["exchanges"]
+
+
+def test_extract_plan_swap_and_think_tags_unit():
+    assert strip_think_tags("<thought>gizli</thought>Merhaba<|thought|>devam") == "Merhaba"
+
+    raw = (
+        "Akşam için somon harika bir eşdeğer değişimdir.\n"
+        '[PLAN_SWAP]{"slotId":"dinner","instructions":["150g fırında somon","Bol roka salatası"],'
+        '"reason":"Eşdeğer protein ve yağ değişimi"}[/PLAN_SWAP]'
+    )
+    clean, parsed = extract_plan_swap_from_text(raw)
+    assert clean == "Akşam için somon harika bir eşdeğer değişimdir."
+    assert parsed == {
+        "slotId": "dinner",
+        "instructions": ["150g fırında somon", "Bol roka salatası"],
+        "reason": "Eşdeğer protein ve yağ değişimi",
+    }
+
+    unclosed = 'Öneri:[PLAN_SWAP]{"slotId":"snack1","instructions":["1 elma","2 ceviz"]}'
+    clean_u, parsed_u = extract_plan_swap_from_text(unclosed)
+    assert clean_u == "Öneri:"
+    assert parsed_u is not None and parsed_u["slotId"] == "snack1"
+
+    plain_clean, plain_parsed = extract_plan_swap_from_text("Sadece normal yanıt.")
+    assert plain_clean == "Sadece normal yanıt."
+    assert plain_parsed is None
+
+    # Verify json_mode=True on structured JSON helper payloads
+    polish_payload = build_menu_polish_payload(request_id="req-1", meal_matrix={"breakfast": {"bread": 2}})
+    assert polish_payload["options"]["json_mode"] is True
+    extract_payload = build_extract_profile_payload(request_id="req-2", text="Erkek 25 yaş 75 kg")
+    assert extract_payload["options"]["json_mode"] is True
+
+
+def test_chat_message_and_stream_plan_swap_and_safety(test_env, monkeypatch: pytest.MonkeyPatch):
+    client, _ = test_env
+
+    # 1. Non-streaming POST /chat/message extracts planSwap & strips tag
+    async def fake_chat(payload: Dict[str, Any]) -> ChatCompletion:
+        return ChatCompletion(
+            text=(
+                "Akşam yemeğini fırında somonla değiştirebilirsin.\n"
+                '[PLAN_SWAP]{"slotId":"dinner","instructions":["150g fırında somon","Bol roka salatası (1 tatlı kaşığı zeytinyağı)"],'
+                '"reason":"Eşdeğer protein ve yağ değişimi"}[/PLAN_SWAP]'
+            ),
+            model="gemma-4-4b-it",
+        )
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", fake_chat)
+
+    res = client.post("/api/v1/chat/message", json={"message": "Akşam yemeğini balıkla değiştir"})
+    assert res.status_code == 200
+    body = res.json()
+    assert "[PLAN_SWAP]" not in body["content"]
+    assert "fırında somon" in body["content"]
+    assert body["planSwap"] == {
+        "slotId": "dinner",
+        "instructions": ["150g fırında somon", "Bol roka salatası (1 tatlı kaşığı zeytinyağı)"],
+        "reason": "Eşdeğer protein ve yağ değişimi",
+    }
+
+    # 2. Streaming POST /chat/stream suppresses split [PLAN_SWAP] & emits planSwap on done
+    async def fake_stream(payload: Dict[str, Any]):
+        yield "Akşam için somon öneririm.\n[PLA", "gemma-4-4b-it"
+        yield 'N_SWAP]{"slotId":"dinner","instructions":["150g fırında somon","Roka salatası"],', "gemma-4-4b-it"
+        yield '"reason":"Eşdeğer değişim"}[/PLAN_SWAP]', "gemma-4-4b-it"
+
+    monkeypatch.setattr(ai_client, "stream_chat_completion", fake_stream)
+    stream_res = client.post("/api/v1/chat/stream", json={"message": "Akşamı somonla değiştir"})
+    assert stream_res.status_code == 200
+
+    events = [
+        json.loads(line[5:].strip())
+        for line in stream_res.text.splitlines()
+        if line.startswith("data:")
+    ]
+    deltas = "".join(ev["delta"] for ev in events if "delta" in ev)
+    assert deltas.strip() == "Akşam için somon öneririm."
+    assert "PLAN_SWAP" not in deltas
+    done_events = [ev for ev in events if ev.get("done") is True]
+    assert len(done_events) == 1
+    assert done_events[0]["planSwap"] == {
+        "slotId": "dinner",
+        "instructions": ["150g fırında somon", "Roka salatası"],
+        "reason": "Eşdeğer değişim",
+    }
+
+    # 3. Mid-stream error emits error event and returns immediately WITHOUT emitting done
+    async def failing_mid_stream(payload: Dict[str, Any]):
+        yield "Başlangıç metni ", "gemma-4-4b-it"
+        raise AIServiceError("AI stream interrupted")
+
+    monkeypatch.setattr(ai_client, "stream_chat_completion", failing_mid_stream)
+    err_res = client.post("/api/v1/chat/stream", json={"message": "Test akışı"})
+    err_events = [
+        json.loads(line[5:].strip())
+        for line in err_res.text.splitlines()
+        if line.startswith("data:")
+    ]
+    assert any(ev.get("error") for ev in err_events)
+    assert not any(ev.get("done") for ev in err_events)
+
+    # 4. Post-stream calorie/medication safety check flags unsafe response
+    async def unsafe_stream(payload: Dict[str, Any]):
+        yield "Günde 800 kcal diyet uygulayın.", "gemma-4-4b-it"
+
+    monkeypatch.setattr(ai_client, "stream_chat_completion", unsafe_stream)
+    unsafe_res = client.post("/api/v1/chat/stream", json={"message": "Hızlı kilo vermek istiyorum"})
+    unsafe_events = [
+        json.loads(line[5:].strip())
+        for line in unsafe_res.text.splitlines()
+        if line.startswith("data:")
+    ]
+    unsafe_done = [ev for ev in unsafe_events if ev.get("done") is True]
+    assert len(unsafe_done) == 1
+    assert unsafe_done[0]["safety_flag_triggered"] is True
+    assert unsafe_done[0]["isMedicalWarning"] is True
+
+
+def test_rich_health_endpoint_and_actionable_503(test_env, monkeypatch: pytest.MonkeyPatch):
+    from app.api.v1.endpoints import health as health_endpoint
+    from app.core.config import settings
+
+    client, _ = test_env
+
+    async def fake_health_details():
+        return {
+            "ai_service_reachable": True,
+            "llm_server_reachable": True,
+            "has_loaded_model": True,
+            "loaded_models": ["gemma-4-4b-it"],
+            "active_chat_model": "gemma-4-4b-it",
+            "active_vision_model": "gemma-4-4b-it",
+            "base_api_url": "http://127.0.0.1:1234/v1",
+            "ai_latency_ms": 14.2,
+        }
+
+    monkeypatch.setattr(health_endpoint, "get_ai_service_health_details", fake_health_details)
+    monkeypatch.setattr(settings, "AI_MOCK_FALLBACK", False)
+
+    res = client.get("/api/v1/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "online"
+    assert body["ai_service_reachable"] is True
+    assert body["llm_server_reachable"] is True
+    assert body["has_loaded_model"] is True
+    assert body["loaded_models"] == ["gemma-4-4b-it"]
+    assert body["active_chat_model"] == "gemma-4-4b-it"
+    assert body["active_vision_model"] == "gemma-4-4b-it"
+    assert body["base_api_url"] == "http://127.0.0.1:1234/v1"
+    assert body["ai_latency_ms"] == 14.2
+    assert body["ai_mock_fallback"] is False
+
+    # Actionable Turkish 503 when NO_MODEL_LOADED propagates
+    async def no_model_chat(payload: Dict[str, Any]) -> ChatCompletion:
+        raise AIServiceError("AI service returned HTTP 503: NO_MODEL_LOADED: LM Studio/Ollama sunucusunda yüklü model yok.")
+
+    monkeypatch.setattr(ai_client, "request_chat_completion", no_model_chat)
+    err = client.post("/api/v1/chat/message", json={"message": "Merhaba"})
+    assert err.status_code == 503
+    assert "yüklü" in err.json()["detail"].lower()

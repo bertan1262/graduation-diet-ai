@@ -1,10 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import {
   StyleSheet,
   Text,
   View,
   TouchableOpacity,
   ActivityIndicator,
+  Animated,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
@@ -60,27 +61,88 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
     return plan.slots.find((s) => s.slotId === highlightedSlotId) ?? null;
   }, [plan, highlightedSlotId]);
 
+  const [pulseAnim] = useState(() => new Animated.Value(0.55));
+  const [generatingStage, setGeneratingStage] = useState<0 | 1>(0);
+
+  useEffect(() => {
+    if (status !== 'generating') {
+      pulseAnim.setValue(1);
+      return;
+    }
+
+    const resetTimer = setTimeout(() => setGeneratingStage(0), 0);
+    const stageTimer = setTimeout(() => setGeneratingStage(1), 3200);
+
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0.45,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+
+    return () => {
+      loop.stop();
+      clearTimeout(resetTimer);
+      clearTimeout(stageTimer);
+    };
+  }, [status, pulseAnim]);
+
+  const activeGeneratingStatusText =
+    'Değişim porsiyonları hesaplanıyor → Türk mutfağı öğünleri hazırlanıyor (~15 sn)';
+
   // 1. Loading skeleton while generating initial plan
   if (status === 'generating' && !plan) {
     return (
       <View style={styles.heroCard}>
         <View style={styles.loadingHeaderRow}>
-          <View style={styles.iconCircle}>
+          <Animated.View style={[styles.iconCircle, { opacity: pulseAnim }]}>
             <ActivityIndicator size="small" color={theme.primary} />
-          </View>
+          </Animated.View>
           <View style={styles.loadingTitleGroup}>
             <Text style={styles.loadingTitle}>Kişisel diyet planın hazırlanıyor...</Text>
-            <Text style={styles.loadingSub}>
-              Kalori hedefin ve beslenme tercihlerine göre 6 öğün oluşturuluyor.
+            <Text style={styles.loadingSub}>{activeGeneratingStatusText}</Text>
+          </View>
+        </View>
+
+        <View style={styles.stepsProgressRow}>
+          <View style={[styles.stepPill, styles.stepPillActive]}>
+            <View style={[styles.stepDot, { backgroundColor: theme.primary }]} />
+            <Text style={[styles.stepPillText, styles.stepPillTextActive]}>
+              1. Değişim porsiyonları
+            </Text>
+          </View>
+          <View style={[styles.stepPill, generatingStage === 1 && styles.stepPillActive]}>
+            <View
+              style={[
+                styles.stepDot,
+                { backgroundColor: generatingStage === 1 ? theme.primary : theme.borderDark },
+              ]}
+            />
+            <Text
+              style={[
+                styles.stepPillText,
+                generatingStage === 1 && styles.stepPillTextActive,
+              ]}
+            >
+              2. Türk mutfağı öğünleri
             </Text>
           </View>
         </View>
 
-        <View style={styles.skeletonBox}>
+        <Animated.View style={[styles.skeletonBox, { opacity: pulseAnim }]}>
           <View style={[styles.skeletonLine, { width: '48%' }]} />
           <View style={[styles.skeletonLine, { width: '92%' }]} />
           <View style={[styles.skeletonLine, { width: '76%' }]} />
-        </View>
+        </Animated.View>
       </View>
     );
   }
@@ -104,11 +166,13 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
         </Text>
 
         <TouchableOpacity
-          style={styles.ctaButton}
+          style={[styles.ctaButton, status === 'generating' && styles.ctaButtonDisabled]}
           onPress={() => {
+            if (status === 'generating') return;
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             onOpenNewPlan();
           }}
+          disabled={status === 'generating'}
           activeOpacity={0.85}
         >
           <AppIcon name="sparkles" size={17} color={theme.textInverse} />
@@ -122,6 +186,7 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
   const progressPercent = totalSlots > 0 ? Math.round((completedCount / totalSlots) * 100) : 0;
   const isRegeneratingHighlighted =
     Boolean(highlightedSlot) && regeneratingSlotId === highlightedSlot?.slotId;
+  const firstTip = plan.tips && plan.tips.length > 0 ? plan.tips[0] : null;
 
   return (
     <View style={styles.heroCard}>
@@ -144,7 +209,7 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
                 color={plan.aiAvailable ? Colors.calories : theme.info}
               />
               <Text style={styles.aiBadgeText}>
-                {plan.aiAvailable ? 'AI Plan' : 'Klinik Plan'}
+                {plan.aiAvailable ? 'AI Plan' : 'Değişim Motoru'}
               </Text>
             </View>
           </View>
@@ -156,15 +221,25 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
             Hedef {Math.round(plan.targetKcal)} kcal • {completedCount}/{totalSlots} öğün tamamlandı
             {plan.styleNote ? ` • ${plan.styleNote}` : ''}
           </Text>
+          {Boolean(plan.summary && plan.summary.trim()) && (
+            <Text style={styles.planSummaryText}>{plan.summary.trim()}</Text>
+          )}
         </View>
       </View>
 
       {/* Generating overlay pill when refreshing an existing plan */}
       {status === 'generating' && (
-        <View style={styles.refreshingBanner}>
+        <Animated.View style={[styles.refreshingBanner, { opacity: pulseAnim }]}>
           <ActivityIndicator size="small" color={theme.primary} />
-          <Text style={styles.refreshingText}>Yeni kişisel plan hazırlanıyor...</Text>
-        </View>
+          <View style={styles.refreshingTextCol}>
+            <Text style={styles.refreshingTitle}>
+              {generatingStage === 0
+                ? 'Adım 1/2 • Değişim porsiyonları hesaplanıyor'
+                : 'Adım 2/2 • Türk mutfağı öğünleri hazırlanıyor (~15 sn)'}
+            </Text>
+            <Text style={styles.refreshingSub}>{activeGeneratingStatusText}</Text>
+          </View>
+        </Animated.View>
       )}
 
       {/* Slim completion progress bar */}
@@ -174,6 +249,23 @@ export const TodayPlanHero: React.FC<TodayPlanHeroProps> = ({
         </View>
         <Text style={styles.progressLabel}>%{progressPercent}</Text>
       </View>
+
+      {/* Günün AI İpucu */}
+      {Boolean(firstTip) && (
+        <View style={styles.tipBanner}>
+          <View style={styles.tipBannerIcon}>
+            <AppIcon
+              name="sparkles"
+              size={13}
+              color={isDarkMode ? '#6EE7B7' : Colors.primaryDark}
+            />
+          </View>
+          <View style={styles.tipBannerTextCol}>
+            <Text style={styles.tipBannerLabel}>GÜNÜN AI İPUCU</Text>
+            <Text style={styles.tipBannerText}>{firstTip}</Text>
+          </View>
+        </View>
+      )}
 
       {/* All 6 slots completed celebration OR Highlighted next/current slot */}
       {allCompleted ? (
@@ -346,20 +438,113 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       color: theme.textMuted,
       marginTop: 2,
     },
+    planSummaryText: {
+      ...Typography.caption,
+      fontSize: 12,
+      lineHeight: 18,
+      color: theme.textSecondary,
+      marginTop: 6,
+    },
     refreshingBanner: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: Spacing.sm,
       marginTop: Spacing.sm,
       paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.xs + 2,
+      paddingVertical: Spacing.sm,
       backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryMuted,
       borderRadius: BorderRadius.md,
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.35)' : Colors.primaryLight,
     },
-    refreshingText: {
+    refreshingTextCol: {
+      flex: 1,
+    },
+    refreshingTitle: {
       ...Typography.captionBold,
       fontSize: 12,
-      color: isDarkMode ? theme.primary : Colors.primaryDark,
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    refreshingSub: {
+      ...Typography.tiny,
+      fontSize: 10,
+      color: theme.textSecondary,
+      marginTop: 2,
+    },
+    stepsProgressRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: Spacing.xs,
+      marginBottom: Spacing.sm,
+    },
+    stepPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: Spacing.sm,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
+      backgroundColor: theme.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    stepPillActive: {
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.16)' : Colors.primaryMuted,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.4)' : Colors.primaryLight,
+    },
+    stepDot: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+    },
+    stepPillText: {
+      ...Typography.tiny,
+      fontSize: 11,
+      fontWeight: '600',
+      color: theme.textMuted,
+    },
+    stepPillTextActive: {
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+      fontWeight: '700',
+    },
+    tipBanner: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: Spacing.sm,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.1)' : '#ECFDF5',
+      borderWidth: 1,
+      borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.28)' : '#A7F3D0',
+      borderRadius: BorderRadius.lg,
+      paddingHorizontal: Spacing.md,
+      paddingVertical: Spacing.sm + 2,
+      marginBottom: Spacing.md,
+    },
+    tipBannerIcon: {
+      width: 24,
+      height: 24,
+      borderRadius: BorderRadius.full,
+      backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.2)' : '#FFFFFF',
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 1,
+      flexShrink: 0,
+    },
+    tipBannerTextCol: {
+      flex: 1,
+    },
+    tipBannerLabel: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 0.6,
+      color: isDarkMode ? '#6EE7B7' : Colors.primaryDark,
+    },
+    tipBannerText: {
+      ...Typography.caption,
+      fontSize: 12,
+      lineHeight: 17,
+      color: theme.textSecondary,
+      marginTop: 2,
     },
     progressBarWrap: {
       flexDirection: 'row',
@@ -626,6 +811,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       paddingVertical: Spacing.md,
       borderRadius: BorderRadius.lg,
       ...Shadows.glow,
+    },
+    ctaButtonDisabled: {
+      opacity: 0.6,
     },
     ctaButtonText: {
       ...Typography.bodyBold,

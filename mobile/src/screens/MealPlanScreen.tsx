@@ -12,9 +12,10 @@ import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useDietStore } from '../store/useDietStore';
+import { apiService } from '../services/api';
 import { MealType, MealRecipe, DayPlan, DietPlanSlotId } from '../types';
 import { AppIcon } from '../components/common/AppIcon';
-import { formatPortion } from '../utils/dietPlanEngine';
+import { NewPlanSheet, formatExchangePortions } from '../components/plan';
 import { matchUserAllergens } from '../utils/allergenMatcher';
 import {
   getCurrentWeekDays,
@@ -433,12 +434,14 @@ export function generatePersonalizedWeekPlan(
 export const MealPlanScreen: React.FC = () => {
   const userProfile = useDietStore((state) => state.userProfile);
   const addMeal = useDietStore((state) => state.addMeal);
+  const updateMeal = useDietStore((state) => state.updateMeal);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const customWeekPlan = useDietStore((state) => state.customWeekPlan);
   const setCustomWeekPlan = useDietStore((state) => state.setCustomWeekPlan);
   const updateDayMeal = useDietStore((state) => state.updateDayMeal);
   const activeDietPlan = useDietStore((state) => state.activeDietPlan);
   const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
+  const regeneratingSlotId = useDietStore((state) => state.regeneratingSlotId);
   const planCompletions = useDietStore((state) => state.planCompletions);
   const generateDietPlan = useDietStore((state) => state.generateDietPlan);
   const regeneratePlanSlot = useDietStore((state) => state.regeneratePlanSlot);
@@ -446,26 +449,22 @@ export const MealPlanScreen: React.FC = () => {
   const unmarkSlotEaten = useDietStore((state) => state.unmarkSlotEaten);
   const theme = getThemeColors(isDarkMode);
 
-  const [regeneratingSlotId, setRegeneratingSlotId] = useState<DietPlanSlotId | null>(null);
+  const [isNewPlanSheetOpen, setIsNewPlanSheetOpen] = useState(false);
 
   // Live reactive today state (updates on foreground return and midnight rollover)
   const { todayDate, todayKey, todayMondayIndex, weekDays } = useLiveToday();
   const todayPlanCompletions = planCompletions?.[todayKey] || {};
 
-  const handleGenerateClinicalPlan = async () => {
+  const handleOpenNewPlanSheet = () => {
+    if (dietPlanStatus === 'generating') return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    await generateDietPlan({ targetKcal: userProfile.targetCalories });
+    setIsNewPlanSheetOpen(true);
   };
 
   const handleRegenerateClinicalSlot = async (slotId: DietPlanSlotId) => {
     if (regeneratingSlotId) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setRegeneratingSlotId(slotId);
-    try {
-      await regeneratePlanSlot(slotId);
-    } finally {
-      setRegeneratingSlotId(null);
-    }
+    await regeneratePlanSlot(slotId);
   };
 
   const handleToggleClinicalSlotDone = (slotId: DietPlanSlotId, isDone: boolean) => {
@@ -641,14 +640,14 @@ export const MealPlanScreen: React.FC = () => {
     Alert.alert('Öğün Yenilendi! 🔄', `Profilinize uygun yeni seçim: "${nextMeal.title}" (${nextMeal.calories} kcal)`);
   };
 
-  // Log meal directly to user's daily Dashboard
+  // Log meal directly to user's daily Dashboard & sync to backend when live
   const handleLogMealToToday = (meal: MealRecipe, mealType: MealType) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     const matchedAllergens = getAllergenWarnings(meal, userProfile.allergies);
     const estimatedPortion =
       meal.portionGrams || (mealType === 'snack' ? 60 : mealType === 'breakfast' ? 180 : 250);
 
-    addMeal({
+    const mealPayload = {
       name: meal.title,
       portionGrams: estimatedPortion,
       mealType,
@@ -661,9 +660,21 @@ export const MealPlanScreen: React.FC = () => {
         matchedAllergens.length > 0
           ? `Alerjen Uyarısı: ${matchedAllergens.join(', ')}`
           : undefined,
-    });
+    };
 
-    Alert.alert('Günlüğe Eklendi! ✅', `"${meal.title}" bugünkü kalori halkanıza başarıyla eklendi.`);
+    const created = addMeal(mealPayload);
+    if (!useDietStore.getState().useMockData) {
+      apiService
+        .createMealLog(mealPayload)
+        .then((res) => {
+          if (res?.id && created?.id) {
+            updateMeal(created.id, { backendMealId: res.id });
+          }
+        })
+        .catch(() => {});
+    }
+
+    Alert.alert('Günlüğe Eklendi!', `"${meal.title}" bugünkü kalori halkanıza başarıyla eklendi.`);
   };
 
   const renderMealCard = (meal: MealRecipe, mealType: MealType, titleLabel: string, icon: string) => {
@@ -757,7 +768,7 @@ export const MealPlanScreen: React.FC = () => {
             </Text>
           </View>
           <View style={[styles.macroPill, { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.2)' : Colors.carbsLight }]}>
-            <Text style={[styles.macroPillText, { color: theme.calories }]}>
+            <Text style={[styles.macroPillText, { color: isDarkMode ? '#FCD34D' : '#B45309' }]}>
               🌾 {meal.carbsGrams}g Karb
             </Text>
           </View>
@@ -811,10 +822,11 @@ export const MealPlanScreen: React.FC = () => {
   };
 
   return (
-    <ScrollView
-      contentContainerStyle={[styles.container, { backgroundColor: theme.background }]}
-      showsVerticalScrollIndicator={false}
-    >
+    <View style={{ flex: 1, backgroundColor: theme.background }}>
+      <ScrollView
+        contentContainerStyle={[styles.container, { backgroundColor: theme.background }]}
+        showsVerticalScrollIndicator={false}
+      >
       {/* Top Section: Klinik Diyet Planım (6-Slot Turkish Exchange Plan) */}
       <View
         style={[
@@ -853,7 +865,7 @@ export const MealPlanScreen: React.FC = () => {
                   >
                     <AppIcon name="sparkles" size={10} color={theme.primary} strokeWidth={2.3} />
                     <Text style={[styles.clinicalSourceText, { color: theme.primary }]}>
-                      {activeDietPlan.aiAvailable ? 'AI Planı' : 'Değişim Motoru'}
+                      {activeDietPlan.aiAvailable ? 'AI Plan' : 'Değişim Motoru'}
                     </Text>
                   </View>
                 )}
@@ -874,7 +886,7 @@ export const MealPlanScreen: React.FC = () => {
                 opacity: dietPlanStatus === 'generating' ? 0.7 : 1,
               },
             ]}
-            onPress={handleGenerateClinicalPlan}
+            onPress={handleOpenNewPlanSheet}
             disabled={dietPlanStatus === 'generating'}
             activeOpacity={0.85}
           >
@@ -991,10 +1003,11 @@ export const MealPlanScreen: React.FC = () => {
                           ]}
                           onPress={() => handleToggleClinicalSlotDone(slot.slotId, isDone)}
                           activeOpacity={0.8}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                         >
                           <AppIcon
                             name="check"
-                            size={12}
+                            size={13}
                             color={isDone ? '#FFFFFF' : theme.textSecondary}
                             strokeWidth={2.6}
                           />
@@ -1004,7 +1017,7 @@ export const MealPlanScreen: React.FC = () => {
                               { color: isDone ? '#FFFFFF' : theme.textSecondary },
                             ]}
                           >
-                            {isDone ? 'Yedim' : 'İşaretle'}
+                            {isDone ? 'Yendi' : 'Yedim'}
                           </Text>
                         </TouchableOpacity>
 
@@ -1016,14 +1029,15 @@ export const MealPlanScreen: React.FC = () => {
                           onPress={() => handleRegenerateClinicalSlot(slot.slotId)}
                           disabled={isSlotLoading}
                           activeOpacity={0.8}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                         >
                           {isSlotLoading ? (
                             <ActivityIndicator size="small" color={theme.primary} />
                           ) : (
                             <>
                               <AppIcon
-                                name="sparkles"
-                                size={12}
+                                name="refresh"
+                                size={13}
                                 color={theme.primary}
                                 strokeWidth={2.2}
                               />
@@ -1073,7 +1087,7 @@ export const MealPlanScreen: React.FC = () => {
                             ]}
                           >
                             <Text style={[styles.clinicalExchangeText, { color: theme.textMuted }]}>
-                              {ex.label} {formatPortion(ex.portions)}
+                              {formatExchangePortions(ex.portions)} {ex.label}
                             </Text>
                           </View>
                         ))}
@@ -1118,7 +1132,10 @@ export const MealPlanScreen: React.FC = () => {
       <View style={[styles.planHeaderCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <View style={styles.badgeRow}>
           <View style={[styles.aiBadge, isDarkMode && { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: '#10B981' }]}>
-            <Text style={[styles.aiBadgeText, { color: theme.primary }]}>✨ Gemini Akıllı Plan</Text>
+            <View style={styles.aiBadgeContent}>
+              <AppIcon name="sparkles" size={11} color={theme.primary} strokeWidth={2.2} />
+              <Text style={[styles.aiBadgeText, { color: theme.primary }]}>DietAI Haftalık Plan</Text>
+            </View>
           </View>
           <View style={[styles.goalPill, { backgroundColor: theme.surfaceSubtle }]}>
             <Text style={[styles.goalPillText, { color: theme.textSecondary }]}>
@@ -1250,11 +1267,26 @@ export const MealPlanScreen: React.FC = () => {
             : { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
         ]}
       >
-        <Text style={[styles.footerInfoText, isDarkMode && { color: '#93C5FD' }]}>
-          {'💡 Beğenmediğiniz bir öğünü "Alternatif Sun" butonuyla anında değiştirebilirsiniz. Tüm alternatifler kayıtlı alerjilerinize ve hedeflerinize %100 uygundur.'}
+        <Text
+          style={[
+            styles.footerInfoText,
+            { color: isDarkMode ? '#93C5FD' : '#1E40AF' },
+          ]}
+        >
+          {'Beğenmediğiniz bir öğünü "Alternatif Sun" butonuyla anında değiştirebilirsiniz. Tüm alternatifler kayıtlı alerjilerinize ve hedeflerinize %100 uygundur.'}
         </Text>
       </View>
-    </ScrollView>
+      </ScrollView>
+
+      <NewPlanSheet
+        visible={isNewPlanSheetOpen}
+        defaultTargetCalories={userProfile.targetCalories}
+        isGenerating={dietPlanStatus === 'generating'}
+        isDarkMode={isDarkMode}
+        onClose={() => setIsNewPlanSheetOpen(false)}
+        onSubmit={generateDietPlan}
+      />
+    </View>
   );
 };
 
@@ -1365,20 +1397,23 @@ const styles = StyleSheet.create({
   },
   clinicalSlotHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: Spacing.xs,
+    gap: Spacing.sm,
     marginBottom: Spacing.sm,
   },
   clinicalSlotTimeGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 180,
   },
   clinicalTimePill: {
     paddingHorizontal: Spacing.sm,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
   },
@@ -1399,14 +1434,16 @@ const styles = StyleSheet.create({
   clinicalSlotActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: Spacing.xs + 2,
+    flexShrink: 0,
   },
   clinicalSlotDoneBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: Spacing.sm + 2,
+    minHeight: 36,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
   },
@@ -1414,16 +1451,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    gap: 5,
+    paddingHorizontal: Spacing.sm + 2,
+    minHeight: 36,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
-    minWidth: 66,
+    minWidth: 82,
   },
   clinicalSlotActionText: {
     ...Typography.tiny,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   clinicalInstructionsList: {
@@ -1504,6 +1541,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     paddingVertical: 3,
     borderRadius: BorderRadius.full,
+  },
+  aiBadgeContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   aiBadgeText: {
     ...Typography.tiny,
