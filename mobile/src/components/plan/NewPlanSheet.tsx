@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,7 +10,9 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
@@ -159,6 +161,12 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
 }) => {
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
+  const sheetMaxHeight = Math.round(windowHeight * 0.88);
+  const sheetBottomPadding = Math.max(insets.bottom, Spacing.md) + Spacing.xs;
 
   const [intensityOverride, setIntensityOverride] = useState<PlanIntensity | null>(null);
   const [proteinOverride, setProteinOverride] = useState<PlanProteinLevel | null>(null);
@@ -252,7 +260,10 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
       animationType="slide"
       onRequestClose={handleRequestClose}
     >
-      <View style={styles.modalRoot}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={styles.modalRoot}
+      >
         {/* Explicit absolute backdrop (RN 0.88 safe) */}
         <TouchableOpacity
           style={styles.backdrop}
@@ -260,45 +271,52 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
           onPress={handleRequestClose}
         />
 
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.sheetWrapper}
+        <View
+          style={[
+            styles.sheet,
+            {
+              maxHeight: sheetMaxHeight,
+              paddingBottom: sheetBottomPadding,
+            },
+          ]}
         >
-          <View style={styles.sheet}>
-            <View style={styles.handleBar} />
+          <View style={styles.handleBar} />
 
-            {/* Header */}
-            <View style={styles.headerRow}>
-              <View style={styles.headerTitleGroup}>
-                <View style={styles.headerIconCircle}>
-                  <AppIcon
-                    name="sparkles"
-                    size={18}
-                    color={isDarkMode ? theme.primary : Colors.primaryDark}
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.sheetTitle}>Yeni Günlük Plan Oluştur</Text>
-                  <Text style={styles.sheetSubtitle}>
-                    6 öğünlük kişisel klinik beslenme planı
-                  </Text>
-                </View>
+          {/* Pinned Header */}
+          <View style={styles.headerRow}>
+            <View style={styles.headerTitleGroup}>
+              <View style={styles.headerIconCircle}>
+                <AppIcon
+                  name="sparkles"
+                  size={18}
+                  color={isDarkMode ? theme.primary : Colors.primaryDark}
+                />
               </View>
-
-              <TouchableOpacity
-                style={styles.closeBtn}
-                onPress={handleRequestClose}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              >
-                <AppIcon name="x" size={18} color={theme.textMuted} />
-              </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetTitle}>Yeni Günlük Plan Oluştur</Text>
+                <Text style={styles.sheetSubtitle}>
+                  6 öğünlük kişisel klinik beslenme planı
+                </Text>
+              </View>
             </View>
 
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.scrollContent}
+            <TouchableOpacity
+              style={styles.closeBtn}
+              onPress={handleRequestClose}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
+              <AppIcon name="x" size={18} color={theme.textMuted} />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            ref={scrollViewRef}
+            style={styles.scrollView}
+            showsVerticalScrollIndicator={true}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            contentContainerStyle={styles.scrollContent}
+          >
               {/* Auto-Selected Calorie Target Summary Card */}
               <View style={styles.autoTargetCard}>
                 <View style={styles.autoTargetHeader}>
@@ -525,6 +543,12 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
                   style={styles.textInput}
                   value={customNote}
                   onChangeText={setCustomNote}
+                  onFocus={() =>
+                    setTimeout(
+                      () => scrollViewRef.current?.scrollToEnd({ animated: true }),
+                      120
+                    )
+                  }
                   placeholder="Örn: Sabah hızlı hazırlanabilir, akşam hafif olsun..."
                   placeholderTextColor={theme.textPlaceholder}
                   maxLength={160}
@@ -533,9 +557,10 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
                   textAlignVertical="top"
                 />
               </View>
-            </ScrollView>
+          </ScrollView>
 
-            {/* Primary Submit Button */}
+          {/* Pinned Confirm Submit Footer */}
+          <View style={styles.footerBar}>
             <TouchableOpacity
               style={[styles.submitButton, busy && styles.submitButtonDisabled]}
               onPress={handleGenerate}
@@ -548,12 +573,12 @@ export const NewPlanSheet: React.FC<NewPlanSheetProps> = ({
                 <AppIcon name="sparkles" size={18} color={theme.textInverse} />
               )}
               <Text style={styles.submitButtonText}>
-                {busy ? 'Plan Oluşturuluyor...' : 'Planı Oluştur'}
+                {busy ? 'Plan Oluşturuluyor...' : 'Onayla ve Planı Oluştur'}
               </Text>
             </TouchableOpacity>
           </View>
-        </KeyboardAvoidingView>
-      </View>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -572,17 +597,15 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       bottom: 0,
       backgroundColor: 'rgba(15, 23, 42, 0.55)',
     },
-    sheetWrapper: {
-      width: '100%',
-      maxHeight: '90%',
-    },
     sheet: {
+      width: '100%',
+      flexShrink: 1,
+      overflow: 'hidden',
       backgroundColor: theme.surface,
       borderTopLeftRadius: BorderRadius.xxl,
       borderTopRightRadius: BorderRadius.xxl,
       paddingHorizontal: Spacing.lg,
       paddingTop: Spacing.sm,
-      paddingBottom: Platform.OS === 'ios' ? Spacing.xxl + 8 : Spacing.lg,
       borderTopWidth: 1,
       borderColor: theme.border,
       ...Shadows.floating,
@@ -632,8 +655,19 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
+    scrollView: {
+      flexShrink: 1,
+      flexGrow: 0,
+    },
     scrollContent: {
-      paddingBottom: Spacing.md,
+      paddingBottom: Spacing.xl,
+    },
+    footerBar: {
+      flexShrink: 0,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+      paddingTop: Spacing.sm + 2,
+      backgroundColor: theme.surface,
     },
     autoTargetCard: {
       backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.1)' : '#ECFDF5',
