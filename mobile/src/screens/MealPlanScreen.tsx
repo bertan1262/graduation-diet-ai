@@ -6,12 +6,15 @@ import {
   ScrollView,
   TouchableOpacity,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
 import { useDietStore } from '../store/useDietStore';
-import { MealType, MealRecipe, DayPlan } from '../types';
+import { MealType, MealRecipe, DayPlan, DietPlanSlotId } from '../types';
+import { AppIcon } from '../components/common/AppIcon';
+import { formatPortion } from '../utils/dietPlanEngine';
 import { matchUserAllergens } from '../utils/allergenMatcher';
 import {
   getCurrentWeekDays,
@@ -434,10 +437,45 @@ export const MealPlanScreen: React.FC = () => {
   const customWeekPlan = useDietStore((state) => state.customWeekPlan);
   const setCustomWeekPlan = useDietStore((state) => state.setCustomWeekPlan);
   const updateDayMeal = useDietStore((state) => state.updateDayMeal);
+  const activeDietPlan = useDietStore((state) => state.activeDietPlan);
+  const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
+  const planCompletions = useDietStore((state) => state.planCompletions);
+  const generateDietPlan = useDietStore((state) => state.generateDietPlan);
+  const regeneratePlanSlot = useDietStore((state) => state.regeneratePlanSlot);
+  const markSlotEaten = useDietStore((state) => state.markSlotEaten);
+  const unmarkSlotEaten = useDietStore((state) => state.unmarkSlotEaten);
   const theme = getThemeColors(isDarkMode);
+
+  const [regeneratingSlotId, setRegeneratingSlotId] = useState<DietPlanSlotId | null>(null);
 
   // Live reactive today state (updates on foreground return and midnight rollover)
   const { todayDate, todayKey, todayMondayIndex, weekDays } = useLiveToday();
+  const todayPlanCompletions = planCompletions?.[todayKey] || {};
+
+  const handleGenerateClinicalPlan = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    await generateDietPlan({ targetKcal: userProfile.targetCalories });
+  };
+
+  const handleRegenerateClinicalSlot = async (slotId: DietPlanSlotId) => {
+    if (regeneratingSlotId) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setRegeneratingSlotId(slotId);
+    try {
+      await regeneratePlanSlot(slotId);
+    } finally {
+      setRegeneratingSlotId(null);
+    }
+  };
+
+  const handleToggleClinicalSlotDone = (slotId: DietPlanSlotId, isDone: boolean) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (isDone) {
+      unmarkSlotEaten(slotId);
+    } else {
+      markSlotEaten(slotId);
+    }
+  };
   const currentWeekMondayIso = weekDays[0]?.isoDate ?? todayKey;
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(() => todayMondayIndex);
   const [lastSyncedToday, setLastSyncedToday] = useState<{
@@ -777,6 +815,305 @@ export const MealPlanScreen: React.FC = () => {
       contentContainerStyle={[styles.container, { backgroundColor: theme.background }]}
       showsVerticalScrollIndicator={false}
     >
+      {/* Top Section: Klinik Diyet Planım (6-Slot Turkish Exchange Plan) */}
+      <View
+        style={[
+          styles.clinicalSectionCard,
+          { backgroundColor: theme.surface, borderColor: theme.border },
+        ]}
+      >
+        <View style={styles.clinicalHeaderRow}>
+          <View style={styles.clinicalHeaderLeft}>
+            <View
+              style={[
+                styles.clinicalIconCircle,
+                {
+                  backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.16)' : Colors.primaryMuted,
+                  borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.35)' : Colors.primaryLight,
+                },
+              ]}
+            >
+              <AppIcon name="plan" size={18} color={theme.primary} strokeWidth={2.2} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={styles.clinicalTitleRow}>
+                <Text style={[styles.clinicalSectionTitle, { color: theme.textPrimary }]}>
+                  Klinik Diyet Planım
+                </Text>
+                {activeDietPlan && (
+                  <View
+                    style={[
+                      styles.clinicalSourcePill,
+                      {
+                        backgroundColor: isDarkMode
+                          ? 'rgba(16, 185, 129, 0.16)'
+                          : Colors.primaryMuted,
+                      },
+                    ]}
+                  >
+                    <AppIcon name="sparkles" size={10} color={theme.primary} strokeWidth={2.3} />
+                    <Text style={[styles.clinicalSourceText, { color: theme.primary }]}>
+                      {activeDietPlan.aiAvailable ? 'AI Planı' : 'Değişim Motoru'}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text style={[styles.clinicalSectionSub, { color: theme.textMuted }]}>
+                {activeDietPlan
+                  ? `${activeDietPlan.title} • ${activeDietPlan.targetKcal} kcal`
+                  : '6 öğünlük Türkiye Besin Değişim Listesi planı'}
+              </Text>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.clinicalRegeneratePlanBtn,
+              {
+                backgroundColor: theme.primary,
+                opacity: dietPlanStatus === 'generating' ? 0.7 : 1,
+              },
+            ]}
+            onPress={handleGenerateClinicalPlan}
+            disabled={dietPlanStatus === 'generating'}
+            activeOpacity={0.85}
+          >
+            {dietPlanStatus === 'generating' ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <>
+                <AppIcon name="sparkles" size={13} color="#FFFFFF" strokeWidth={2.2} />
+                <Text style={styles.clinicalRegeneratePlanText}>Yeni Plan Oluştur</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        {dietPlanStatus === 'generating' && !activeDietPlan ? (
+          <View
+            style={[
+              styles.clinicalEmptyBox,
+              { backgroundColor: theme.surfaceSubtle, borderColor: theme.border },
+            ]}
+          >
+            <ActivityIndicator size="small" color={theme.primary} />
+            <Text style={[styles.clinicalEmptyText, { color: theme.textSecondary }]}>
+              Kişisel klinik diyet planınız hazırlanıyor...
+            </Text>
+          </View>
+        ) : !activeDietPlan ? (
+          <View
+            style={[
+              styles.clinicalEmptyBox,
+              { backgroundColor: theme.surfaceSubtle, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.clinicalEmptyTitle, { color: theme.textPrimary }]}>
+              Henüz aktif klinik planınız yok
+            </Text>
+            <Text style={[styles.clinicalEmptyText, { color: theme.textMuted }]}>
+              Günlük {userProfile.targetCalories} kcal hedefinize uygun 6 öğünlük klinik diyet
+              planınızı tek dokunuşla oluşturabilirsiniz.
+            </Text>
+          </View>
+        ) : (
+          <>
+            {Boolean(activeDietPlan.summary) && (
+              <Text style={[styles.clinicalSummaryText, { color: theme.textSecondary }]}>
+                {activeDietPlan.summary}
+              </Text>
+            )}
+
+            <View style={styles.clinicalSlotsList}>
+              {activeDietPlan.slots.map((slot) => {
+                const isDone = Boolean(todayPlanCompletions[slot.slotId]);
+                const isSlotLoading = regeneratingSlotId === slot.slotId;
+
+                return (
+                  <View
+                    key={slot.slotId}
+                    style={[
+                      styles.clinicalSlotCard,
+                      {
+                        backgroundColor: theme.surfaceSubtle,
+                        borderColor: isDone ? theme.primary : theme.border,
+                      },
+                    ]}
+                  >
+                    <View style={styles.clinicalSlotHeader}>
+                      <View style={styles.clinicalSlotTimeGroup}>
+                        <View
+                          style={[
+                            styles.clinicalTimePill,
+                            {
+                              backgroundColor: isDone
+                                ? theme.primary
+                                : isDarkMode
+                                ? '#1E293B'
+                                : '#FFFFFF',
+                              borderColor: isDone ? theme.primary : theme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.clinicalTimeText,
+                              { color: isDone ? '#FFFFFF' : theme.textPrimary },
+                            ]}
+                          >
+                            {slot.time}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[styles.clinicalSlotLabel, { color: theme.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {slot.label}
+                          </Text>
+                          <Text style={[styles.clinicalSlotMacroHint, { color: theme.textMuted }]}>
+                            {Math.round(slot.targetKcal)} kcal • P {Math.round(slot.proteinG)}g • K{' '}
+                            {Math.round(slot.carbsG)}g • Y {Math.round(slot.fatG)}g
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.clinicalSlotActions}>
+                        <TouchableOpacity
+                          style={[
+                            styles.clinicalSlotDoneBtn,
+                            {
+                              backgroundColor: isDone
+                                ? theme.primary
+                                : theme.surface,
+                              borderColor: isDone ? theme.primary : theme.border,
+                            },
+                          ]}
+                          onPress={() => handleToggleClinicalSlotDone(slot.slotId, isDone)}
+                          activeOpacity={0.8}
+                        >
+                          <AppIcon
+                            name="check"
+                            size={12}
+                            color={isDone ? '#FFFFFF' : theme.textSecondary}
+                            strokeWidth={2.6}
+                          />
+                          <Text
+                            style={[
+                              styles.clinicalSlotActionText,
+                              { color: isDone ? '#FFFFFF' : theme.textSecondary },
+                            ]}
+                          >
+                            {isDone ? 'Yedim' : 'İşaretle'}
+                          </Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[
+                            styles.clinicalSlotSwapBtn,
+                            { backgroundColor: theme.surface, borderColor: theme.border },
+                          ]}
+                          onPress={() => handleRegenerateClinicalSlot(slot.slotId)}
+                          disabled={isSlotLoading}
+                          activeOpacity={0.8}
+                        >
+                          {isSlotLoading ? (
+                            <ActivityIndicator size="small" color={theme.primary} />
+                          ) : (
+                            <>
+                              <AppIcon
+                                name="sparkles"
+                                size={12}
+                                color={theme.primary}
+                                strokeWidth={2.2}
+                              />
+                              <Text
+                                style={[
+                                  styles.clinicalSlotActionText,
+                                  { color: theme.textPrimary },
+                                ]}
+                              >
+                                Değiştir
+                              </Text>
+                            </>
+                          )}
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={styles.clinicalInstructionsList}>
+                      {slot.instructions.map((line, idx) => (
+                        <View key={`${slot.slotId}-ins-${idx}`} style={styles.clinicalInstructionRow}>
+                          <View
+                            style={[
+                              styles.clinicalBulletDot,
+                              { backgroundColor: theme.primary },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.clinicalInstructionText,
+                              { color: theme.textSecondary },
+                            ]}
+                          >
+                            {line}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {slot.exchanges.length > 0 && (
+                      <View style={styles.clinicalExchangeRow}>
+                        {slot.exchanges.map((ex, eIdx) => (
+                          <View
+                            key={`${slot.slotId}-ex-${ex.foodId}-${eIdx}`}
+                            style={[
+                              styles.clinicalExchangeChip,
+                              { backgroundColor: theme.surface, borderColor: theme.border },
+                            ]}
+                          >
+                            <Text style={[styles.clinicalExchangeText, { color: theme.textMuted }]}>
+                              {ex.label} {formatPortion(ex.portions)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+
+            {activeDietPlan.tips.length > 0 && (
+              <View
+                style={[
+                  styles.clinicalTipsBox,
+                  {
+                    backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.1)' : '#ECFDF5',
+                    borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.28)' : '#A7F3D0',
+                  },
+                ]}
+              >
+                <View style={styles.clinicalTipsHeader}>
+                  <AppIcon name="leaf" size={13} color={theme.primary} strokeWidth={2.2} />
+                  <Text style={[styles.clinicalTipsTitle, { color: theme.primary }]}>
+                    Klinik Uygulama İpuçları
+                  </Text>
+                </View>
+                {activeDietPlan.tips.map((tip, idx) => (
+                  <Text
+                    key={`tip-${idx}`}
+                    style={[styles.clinicalTipLine, { color: theme.textSecondary }]}
+                  >
+                    • {tip}
+                  </Text>
+                ))}
+              </View>
+            )}
+          </>
+        )}
+      </View>
+
       {/* Header Info Banner with Personalization Badges */}
       <View style={[styles.planHeaderCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <View style={styles.badgeRow}>
@@ -925,6 +1262,227 @@ const styles = StyleSheet.create({
   container: {
     padding: Spacing.lg,
     paddingBottom: Spacing.xxxl * 1.5,
+  },
+  clinicalSectionCard: {
+    borderRadius: BorderRadius.xl,
+    padding: Spacing.lg,
+    marginBottom: Spacing.lg,
+    borderWidth: 1,
+    ...Shadows.card,
+  },
+  clinicalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: Spacing.sm,
+    marginBottom: Spacing.sm,
+  },
+  clinicalHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    flex: 1,
+  },
+  clinicalIconCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clinicalTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  clinicalSectionTitle: {
+    ...Typography.h3,
+  },
+  clinicalSourcePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+  },
+  clinicalSourceText: {
+    ...Typography.tiny,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  clinicalSectionSub: {
+    ...Typography.tiny,
+    marginTop: 2,
+  },
+  clinicalRegeneratePlanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: Spacing.sm + 2,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.md,
+    minHeight: 34,
+  },
+  clinicalRegeneratePlanText: {
+    ...Typography.tiny,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  clinicalEmptyBox: {
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+    alignItems: 'center',
+    gap: Spacing.xs,
+    marginTop: Spacing.xs,
+  },
+  clinicalEmptyTitle: {
+    ...Typography.bodyBold,
+    fontSize: 14,
+  },
+  clinicalEmptyText: {
+    ...Typography.caption,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  clinicalSummaryText: {
+    ...Typography.caption,
+    lineHeight: 18,
+    marginBottom: Spacing.md,
+  },
+  clinicalSlotsList: {
+    gap: Spacing.sm,
+  },
+  clinicalSlotCard: {
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+  },
+  clinicalSlotHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.xs,
+    marginBottom: Spacing.sm,
+  },
+  clinicalSlotTimeGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    flex: 1,
+  },
+  clinicalTimePill: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+  },
+  clinicalTimeText: {
+    ...Typography.tiny,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  clinicalSlotLabel: {
+    ...Typography.bodyBold,
+    fontSize: 14,
+  },
+  clinicalSlotMacroHint: {
+    ...Typography.tiny,
+    fontSize: 10,
+    marginTop: 1,
+  },
+  clinicalSlotActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  clinicalSlotDoneBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+  },
+  clinicalSlotSwapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    minWidth: 66,
+  },
+  clinicalSlotActionText: {
+    ...Typography.tiny,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  clinicalInstructionsList: {
+    gap: 5,
+  },
+  clinicalInstructionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
+  },
+  clinicalBulletDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    marginTop: 6,
+  },
+  clinicalInstructionText: {
+    ...Typography.caption,
+    flex: 1,
+    lineHeight: 18,
+  },
+  clinicalExchangeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: Spacing.sm,
+  },
+  clinicalExchangeChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+  },
+  clinicalExchangeText: {
+    ...Typography.tiny,
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  clinicalTipsBox: {
+    marginTop: Spacing.md,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    padding: Spacing.md,
+    gap: 4,
+  },
+  clinicalTipsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
+  clinicalTipsTitle: {
+    ...Typography.captionBold,
+    fontSize: 12,
+  },
+  clinicalTipLine: {
+    ...Typography.tiny,
+    fontSize: 11,
+    lineHeight: 16,
   },
   planHeaderCard: {
     borderRadius: BorderRadius.xl,

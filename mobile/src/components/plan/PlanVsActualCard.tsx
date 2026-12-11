@@ -1,0 +1,397 @@
+import React, { useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { Colors, getThemeColors, ThemeColors } from '../../constants/colors';
+import { Spacing, BorderRadius, Typography, Shadows } from '../../constants/theme';
+import { DietPlan, DietPlanSlotId, LoggedMealItem, MealType } from '../../types';
+import { AppIcon } from '../common/AppIcon';
+
+export interface PlanVsActualCardProps {
+  plan: DietPlan;
+  todayMeals: LoggedMealItem[];
+  todayCompletions: Partial<Record<DietPlanSlotId, string>>;
+  isDarkMode: boolean;
+}
+
+interface CategoryRow {
+  mealType: MealType;
+  label: string;
+  plannedKcal: number;
+  actualKcal: number;
+}
+
+function mapSlotToMealType(slotId: DietPlanSlotId): MealType {
+  if (slotId === 'breakfast') return 'breakfast';
+  if (slotId === 'lunch') return 'lunch';
+  if (slotId === 'dinner') return 'dinner';
+  return 'snack';
+}
+
+export const PlanVsActualCard: React.FC<PlanVsActualCardProps> = ({
+  plan,
+  todayMeals,
+  todayCompletions,
+  isDarkMode,
+}) => {
+  const theme = getThemeColors(isDarkMode);
+  const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
+
+  const { rows, totalPlanned, totalActual, completedSlots, adherencePercent } = useMemo(() => {
+    const plannedByType: Record<MealType, number> = {
+      breakfast: 0,
+      lunch: 0,
+      dinner: 0,
+      snack: 0,
+    };
+    for (const slot of plan.slots) {
+      const mType = mapSlotToMealType(slot.slotId);
+      plannedByType[mType] += slot.targetKcal;
+    }
+
+    const actualByType: Record<MealType, number> = {
+      breakfast: 0,
+      lunch: 0,
+      dinner: 0,
+      snack: 0,
+    };
+    for (const meal of todayMeals) {
+      actualByType[meal.mealType] = (actualByType[meal.mealType] ?? 0) + meal.calories;
+    }
+
+    const builtRows: CategoryRow[] = [
+      {
+        mealType: 'breakfast',
+        label: 'Kahvaltı',
+        plannedKcal: Math.round(plannedByType.breakfast),
+        actualKcal: Math.round(actualByType.breakfast),
+      },
+      {
+        mealType: 'lunch',
+        label: 'Öğle',
+        plannedKcal: Math.round(plannedByType.lunch),
+        actualKcal: Math.round(actualByType.lunch),
+      },
+      {
+        mealType: 'dinner',
+        label: 'Akşam',
+        plannedKcal: Math.round(plannedByType.dinner),
+        actualKcal: Math.round(actualByType.dinner),
+      },
+      {
+        mealType: 'snack',
+        label: 'Ara Öğünler',
+        plannedKcal: Math.round(plannedByType.snack),
+        actualKcal: Math.round(actualByType.snack),
+      },
+    ];
+
+    const sumPlanned =
+      builtRows.reduce((acc, r) => acc + r.plannedKcal, 0) || Math.round(plan.targetKcal);
+    const sumActual = builtRows.reduce((acc, r) => acc + r.actualKcal, 0);
+    const doneCount = plan.slots.filter((s) => Boolean(todayCompletions[s.slotId])).length;
+
+    // Adherence %: how closely logged kcal tracks planned kcal (capped 0-100)
+    const rawRatio = sumPlanned > 0 ? sumActual / sumPlanned : 0;
+    const adherence =
+      sumActual === 0
+        ? 0
+        : rawRatio <= 1
+        ? Math.round(rawRatio * 100)
+        : Math.max(0, Math.round(100 - (rawRatio - 1) * 100));
+
+    return {
+      rows: builtRows,
+      totalPlanned: sumPlanned,
+      totalActual: sumActual,
+      completedSlots: doneCount,
+      adherencePercent: adherence,
+    };
+  }, [plan, todayMeals, todayCompletions]);
+
+  const isOverTotal = totalPlanned > 0 && totalActual > totalPlanned * 1.1;
+  const overallBarColor = isOverTotal
+    ? Colors.danger
+    : adherencePercent >= 75
+    ? theme.primary
+    : Colors.calories;
+
+  return (
+    <View style={styles.card}>
+      {/* Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.headerLeft}>
+          <View style={styles.eyebrowRow}>
+            <AppIcon name="scale" size={13} color={theme.info} />
+            <Text style={styles.eyebrowText}>PLAN VS GERÇEKLEŞEN</Text>
+          </View>
+          <Text style={styles.title}>Günlük Plan Uyumu</Text>
+          <Text style={styles.subtitle}>
+            {completedSlots}/{plan.slots.length} plan öğünü • {totalActual} / {totalPlanned} kcal
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.adherenceBadge,
+            {
+              backgroundColor: isOverTotal
+                ? isDarkMode
+                  ? 'rgba(239, 68, 68, 0.2)'
+                  : '#FEE2E2'
+                : isDarkMode
+                ? theme.primaryMuted
+                : Colors.primaryLight,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.adherenceValue,
+              {
+                color: isOverTotal
+                  ? Colors.danger
+                  : isDarkMode
+                  ? theme.primary
+                  : Colors.primaryDark,
+              },
+            ]}
+          >
+            %{adherencePercent}
+          </Text>
+          <Text style={styles.adherenceLabel}>Uyum</Text>
+        </View>
+      </View>
+
+      {/* Overall Adherence Bar */}
+      <View style={styles.overallBarTrack}>
+        <View
+          style={[
+            styles.overallBarFill,
+            {
+              width: `${Math.min(100, adherencePercent)}%`,
+              backgroundColor: overallBarColor,
+            },
+          ]}
+        />
+      </View>
+
+      {/* Legend */}
+      <View style={styles.legendRow}>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: theme.borderDark }]} />
+          <Text style={styles.legendText}>Planlanan (kcal)</Text>
+        </View>
+        <View style={styles.legendItem}>
+          <View style={[styles.legendDot, { backgroundColor: theme.primary }]} />
+          <Text style={styles.legendText}>Gerçekleşen (kcal)</Text>
+        </View>
+      </View>
+
+      {/* Per-Category Side-by-Side Comparison */}
+      <View style={styles.rowsContainer}>
+        {rows.map((row) => {
+          const maxScale = Math.max(row.plannedKcal, row.actualKcal, 1);
+          const plannedWidth = Math.round((row.plannedKcal / maxScale) * 100);
+          const actualWidth = Math.round((row.actualKcal / maxScale) * 100);
+          const diff = row.actualKcal - row.plannedKcal;
+          const isOverRow = row.plannedKcal > 0 && row.actualKcal > row.plannedKcal * 1.15;
+          const barColor = isOverRow
+            ? Colors.danger
+            : row.actualKcal > 0
+            ? theme.primary
+            : theme.border;
+
+          return (
+            <View key={row.mealType} style={styles.categoryRow}>
+              <View style={styles.categoryTopRow}>
+                <Text style={styles.categoryLabel}>{row.label}</Text>
+                <View style={styles.categoryNumbers}>
+                  <Text style={styles.actualNumber}>{row.actualKcal}</Text>
+                  <Text style={styles.plannedNumber}> / {row.plannedKcal} kcal</Text>
+                  {row.actualKcal > 0 && (
+                    <Text
+                      style={[
+                        styles.deltaText,
+                        {
+                          color: isOverRow
+                            ? Colors.danger
+                            : Math.abs(diff) <= 50
+                            ? theme.primary
+                            : theme.textMuted,
+                        },
+                      ]}
+                    >
+                      {diff > 0 ? ` (+${diff})` : diff < 0 ? ` (${diff})` : ' (Tam)'}
+                    </Text>
+                  )}
+                </View>
+              </View>
+
+              {/* Stacked comparison bars */}
+              <View style={styles.dualBarWrap}>
+                <View style={styles.barTrack}>
+                  <View
+                    style={[
+                      styles.plannedBar,
+                      { width: `${plannedWidth}%` },
+                    ]}
+                  />
+                </View>
+                <View style={styles.barTrack}>
+                  <View
+                    style={[
+                      styles.actualBar,
+                      { width: `${actualWidth}%`, backgroundColor: barColor },
+                    ]}
+                  />
+                </View>
+              </View>
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+};
+
+const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
+  StyleSheet.create({
+    card: {
+      backgroundColor: theme.surface,
+      borderRadius: BorderRadius.xl,
+      padding: Spacing.lg,
+      marginBottom: Spacing.md,
+      borderWidth: 1,
+      borderColor: theme.border,
+      ...Shadows.card,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'flex-start',
+      marginBottom: Spacing.sm,
+    },
+    headerLeft: {
+      flex: 1,
+      marginRight: Spacing.sm,
+    },
+    eyebrowRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      marginBottom: 3,
+    },
+    eyebrowText: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 0.6,
+      color: theme.info,
+    },
+    title: {
+      ...Typography.h3,
+      color: theme.textPrimary,
+    },
+    subtitle: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+      marginTop: 2,
+    },
+    adherenceBadge: {
+      alignItems: 'center',
+      paddingHorizontal: Spacing.md,
+      paddingVertical: Spacing.xs + 2,
+      borderRadius: BorderRadius.lg,
+      minWidth: 64,
+    },
+    adherenceValue: {
+      ...Typography.h3,
+      fontSize: 18,
+      lineHeight: 21,
+    },
+    adherenceLabel: {
+      ...Typography.tiny,
+      fontSize: 10,
+      color: theme.textMuted,
+    },
+    overallBarTrack: {
+      height: 8,
+      backgroundColor: theme.surfaceSubtle,
+      borderRadius: BorderRadius.full,
+      overflow: 'hidden',
+      marginBottom: Spacing.sm + 2,
+    },
+    overallBarFill: {
+      height: '100%',
+      borderRadius: BorderRadius.full,
+    },
+    legendRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.md,
+      marginBottom: Spacing.md,
+    },
+    legendItem: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+    },
+    legendDot: {
+      width: 8,
+      height: 8,
+      borderRadius: BorderRadius.full,
+    },
+    legendText: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+    },
+    rowsContainer: {
+      gap: Spacing.sm + 2,
+    },
+    categoryRow: {
+      gap: 5,
+    },
+    categoryTopRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    categoryLabel: {
+      ...Typography.captionBold,
+      fontSize: 13,
+      color: theme.textPrimary,
+    },
+    categoryNumbers: {
+      flexDirection: 'row',
+      alignItems: 'baseline',
+    },
+    actualNumber: {
+      ...Typography.captionBold,
+      color: theme.textPrimary,
+    },
+    plannedNumber: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+    },
+    deltaText: {
+      ...Typography.tiny,
+      fontWeight: '700',
+    },
+    dualBarWrap: {
+      gap: 3,
+    },
+    barTrack: {
+      height: 5,
+      backgroundColor: isDarkMode ? '#0F172A' : theme.surfaceSubtle,
+      borderRadius: BorderRadius.full,
+      overflow: 'hidden',
+    },
+    plannedBar: {
+      height: '100%',
+      backgroundColor: theme.borderDark,
+      borderRadius: BorderRadius.full,
+    },
+    actualBar: {
+      height: '100%',
+      borderRadius: BorderRadius.full,
+    },
+  });

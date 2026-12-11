@@ -113,7 +113,7 @@ export default function App() {
               {/* Persistent Screen Body: Preserves scroll positions, local form inputs & active day tabs */}
               <View style={[styles.body, { backgroundColor: theme.background }]}>
                 <View style={[styles.tabContent, activeTab !== 'dashboard' && styles.hiddenContent]}>
-                  <DashboardScreen />
+                  <DashboardScreen onNavigate={setActiveTab} />
                 </View>
                 <View style={[styles.tabContent, activeTab !== 'plan' && styles.hiddenContent]}>
                   <MealPlanScreen />

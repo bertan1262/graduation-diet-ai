@@ -13,6 +13,29 @@ from pydantic import BaseModel, ConfigDict, Field
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 
+class ActivePlanSlotContext(BaseModel):
+    """Single meal slot snapshot from the user's active daily diet plan."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    slotId: str
+    label: str
+    time: str
+    instructions: List[str] = Field(default_factory=list)
+    targetKcal: float
+    done: bool = False
+
+
+class ActivePlanContext(BaseModel):
+    """Active daily diet plan summary sent alongside chat messages."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    title: str
+    targetKcal: float
+    slots: List[ActivePlanSlotContext] = Field(default_factory=list)
+
+
 class UserDietContext(BaseModel):
     """Today's live diet state, computed on the phone and sent with every chat message."""
 
@@ -34,6 +57,7 @@ class UserDietContext(BaseModel):
     targetWeightKg: Optional[float] = None
     bmr: Optional[float] = None
     recentMealNames: Optional[List[str]] = Field(default=None, max_length=20)
+    activePlan: Optional[ActivePlanContext] = None
 
 
 class ChatRequest(BaseModel):

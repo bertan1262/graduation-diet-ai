@@ -12,25 +12,44 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Colors, getThemeColors, ThemeColors } from '../constants/colors';
 import { Spacing, BorderRadius, Typography, Shadows } from '../constants/theme';
-import { LoggedMealItem, MealType } from '../types';
+import { DietPlanSlotId, LoggedMealItem, MealType } from '../types';
 import { useDietStore } from '../store/useDietStore';
 import { apiService } from '../services/api';
 import { secureStorage } from '../services/secureStorage';
+import {
+  useLiveToday,
+  formatTurkishShortDate,
+  formatTurkishWeekdayShort,
+} from '../utils/dateUtils';
+import { AppIcon } from '../components/common/AppIcon';
+import { TabKey } from '../components/common/TabBar';
 import { CalorieRing } from '../components/dashboard/CalorieRing';
 import { MacroBar } from '../components/dashboard/MacroBar';
-import { WaterTracker } from '../components/dashboard/WaterTracker';
 import { MealSection } from '../components/dashboard/MealSection';
 import { EditPortionModal } from '../components/nutrition/EditPortionModal';
 import { FoodAnalysisModal } from '../components/nutrition/FoodAnalysisModal';
 import { RecipeBuilderModal } from '../components/nutrition/RecipeBuilderModal';
 import { FoodSearchModal } from '../components/nutrition/FoodSearchModal';
+import {
+  TodayPlanHero,
+  PlanTimeline,
+  PlanVsActualCard,
+  NewPlanSheet,
+  ActualDetailsDrawer,
+  getHighlightedSlotId,
+} from '../components/plan';
 import { AnalyticsScreen } from './AnalyticsScreen';
 
-export const DashboardScreen: React.FC = () => {
+export interface DashboardScreenProps {
+  onNavigate?: (tab: TabKey) => void;
+}
+
+export const DashboardScreen: React.FC<DashboardScreenProps> = ({ onNavigate }) => {
   const userProfile = useDietStore((state) => state.userProfile);
   const todayMeals = useDietStore((state) => state.todayMeals);
   const waterIntakeMl = useDietStore((state) => state.waterIntakeMl);
   const streakDays = useDietStore((state) => state.streakDays);
+  const dailyHistory = useDietStore((state) => state.dailyHistory);
   const pendingAnalysis = useDietStore((state) => state.pendingAnalysis);
   const clearPendingAnalysis = useDietStore((state) => state.clearPendingAnalysis);
   const addWater = useDietStore((state) => state.addWater);
@@ -42,6 +61,18 @@ export const DashboardScreen: React.FC = () => {
   const useMockData = useDietStore((state) => state.useMockData);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
 
+  // Daily Diet Plan store bindings
+  const activeDietPlan = useDietStore((state) => state.activeDietPlan);
+  const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
+  const planCompletions = useDietStore((state) => state.planCompletions);
+  const generateDietPlan = useDietStore((state) => state.generateDietPlan);
+  const regeneratePlanSlot = useDietStore((state) => state.regeneratePlanSlot);
+  const markSlotEaten = useDietStore((state) => state.markSlotEaten);
+  const unmarkSlotEaten = useDietStore((state) => state.unmarkSlotEaten);
+  const setPendingChatPrompt = useDietStore((state) => state.setPendingChatPrompt);
+  const syncActiveDietPlan = useDietStore((state) => state.syncActiveDietPlan);
+
+  const { now, todayDate, todayKey } = useLiveToday();
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
   const summary = getDailySummary();
@@ -54,7 +85,23 @@ export const DashboardScreen: React.FC = () => {
   const [isPendingModalOpen, setIsPendingModalOpen] = useState(false);
   const [isRecipeBuilderOpen, setIsRecipeBuilderOpen] = useState(false);
   const [isFoodSearchOpen, setIsFoodSearchOpen] = useState(false);
-  const [isMicroDrawerOpen, setIsMicroDrawerOpen] = useState(false);
+  const [isNewPlanSheetOpen, setIsNewPlanSheetOpen] = useState(false);
+  const [regeneratingSlotId, setRegeneratingSlotId] = useState<DietPlanSlotId | null>(null);
+
+  const todayCompletions = useMemo(
+    () => planCompletions[todayKey] ?? {},
+    [planCompletions, todayKey]
+  );
+
+  const highlightedSlotId = useMemo(
+    () => getHighlightedSlotId(activeDietPlan, todayCompletions, now),
+    [activeDietPlan, todayCompletions, now]
+  );
+
+  const compactDateLabel = useMemo(
+    () => `${formatTurkishShortDate(todayDate)} ${formatTurkishWeekdayShort(todayDate)}`,
+    [todayDate]
+  );
 
   // Trigger milestone haptic celebration when calorie target is reached
   useEffect(() => {
@@ -63,7 +110,7 @@ export const DashboardScreen: React.FC = () => {
     }
   }, [isCalorieTargetReached]);
 
-  // Best-effort PostgreSQL meal hydration on mount when logged in & live
+  // Best-effort PostgreSQL meal & active plan hydration on mount when logged in & live
   useEffect(() => {
     if (useMockData) return;
     let mounted = true;
@@ -72,6 +119,9 @@ export const DashboardScreen: React.FC = () => {
       try {
         const token = await secureStorage.getAuthToken();
         if (!token || !mounted) return;
+
+        syncActiveDietPlan().catch(() => {});
+
         const remoteMeals = await apiService.getTodayMeals();
         if (!mounted || remoteMeals.length === 0) return;
 
@@ -95,7 +145,33 @@ export const DashboardScreen: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [useMockData, setTodayMeals]);
+  }, [useMockData, setTodayMeals, syncActiveDietPlan]);
+
+  const handleRegenerateSlot = async (slotId: DietPlanSlotId) => {
+    if (regeneratingSlotId) return;
+    setRegeneratingSlotId(slotId);
+    try {
+      await regeneratePlanSlot(slotId);
+    } finally {
+      setRegeneratingSlotId(null);
+    }
+  };
+
+  const handleAskConsultant = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setPendingChatPrompt('Bugünkü planımı değerlendirir misin?');
+    onNavigate?.('chat');
+  };
+
+  const handleWaterAdjust = (amountMl: number) => {
+    const nextMl = waterIntakeMl + amountMl;
+    if (amountMl > 0 && nextMl >= userProfile.waterGoalMl && waterIntakeMl < userProfile.waterGoalMl) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } else {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    addWater(amountMl);
+  };
 
   const handleDeleteMeal = (mealId: string) => {
     const target = todayMeals.find((m) => m.id === mealId);
@@ -186,24 +262,41 @@ export const DashboardScreen: React.FC = () => {
     }
   };
 
+  const waterPercent =
+    userProfile.waterGoalMl > 0
+      ? Math.min(100, Math.round((waterIntakeMl / userProfile.waterGoalMl) * 100))
+      : 0;
+
   return (
     <View style={{ flex: 1, backgroundColor: theme.background }}>
-      {/* Top Segment Switcher: Today vs Analytics */}
+      {/* Top Segment Switcher: Bugün vs Analiz */}
       <View style={styles.segmentContainer}>
         <TouchableOpacity
           style={[styles.segmentBtn, activeSegment === 'today' && styles.segmentBtnActive]}
           onPress={() => setActiveSegment('today')}
           activeOpacity={0.8}
         >
+          <AppIcon
+            name="dashboard"
+            size={14}
+            color={
+              activeSegment === 'today'
+                ? isDarkMode
+                  ? theme.primary
+                  : Colors.primaryDark
+                : theme.textMuted
+            }
+          />
           <Text
             style={[
               styles.segmentText,
               activeSegment === 'today' && styles.segmentTextActive,
             ]}
           >
-            📊 Günün Özeti
+            Bugün
           </Text>
         </TouchableOpacity>
+
         <TouchableOpacity
           style={[
             styles.segmentBtn,
@@ -212,13 +305,24 @@ export const DashboardScreen: React.FC = () => {
           onPress={() => setActiveSegment('analytics')}
           activeOpacity={0.8}
         >
+          <AppIcon
+            name="layers"
+            size={14}
+            color={
+              activeSegment === 'analytics'
+                ? isDarkMode
+                  ? theme.primary
+                  : Colors.primaryDark
+                : theme.textMuted
+            }
+          />
           <Text
             style={[
               styles.segmentText,
               activeSegment === 'analytics' && styles.segmentTextActive,
             ]}
           >
-            📈 Gelişim & Analiz
+            Analiz
           </Text>
         </TouchableOpacity>
       </View>
@@ -230,7 +334,7 @@ export const DashboardScreen: React.FC = () => {
           contentContainerStyle={styles.container}
           showsVerticalScrollIndicator={false}
         >
-          {/* Cal AI Background Food Analyzing Card */}
+          {/* Background Cal AI Food Analyzing Banner */}
           {pendingAnalysis.status !== 'idle' && (
             <View
               style={[
@@ -246,7 +350,7 @@ export const DashboardScreen: React.FC = () => {
                   />
                 ) : (
                   <View style={styles.bgAnalysisThumbPlaceholder}>
-                    <Text style={{ fontSize: 22 }}>🍽️</Text>
+                    <AppIcon name="camera" size={20} color={theme.textMuted} />
                   </View>
                 )}
 
@@ -259,12 +363,14 @@ export const DashboardScreen: React.FC = () => {
                         style={{ marginRight: 6 }}
                       />
                     ) : (
-                      <Text style={{ fontSize: 13, marginRight: 4 }}>✨</Text>
+                      <View style={{ marginRight: 5 }}>
+                        <AppIcon name="sparkles" size={13} color={theme.primary} />
+                      </View>
                     )}
                     <Text style={styles.bgAnalysisBadgeText}>
                       {pendingAnalysis.status === 'analyzing'
                         ? 'ARKA PLANDA ANALİZ EDİLİYOR...'
-                        : 'YAPAY ZEKA ANALİZİ TAMAMLANDI!'}
+                        : 'YAPAY ZEKA ANALİZİ TAMAMLANDI'}
                     </Text>
                   </View>
 
@@ -291,7 +397,7 @@ export const DashboardScreen: React.FC = () => {
                   style={styles.bgDismissBtn}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Text style={styles.bgDismissText}>✕</Text>
+                  <AppIcon name="x" size={16} color={theme.textMuted} />
                 </TouchableOpacity>
               </View>
 
@@ -315,57 +421,137 @@ export const DashboardScreen: React.FC = () => {
                   }}
                   activeOpacity={0.85}
                 >
+                  <AppIcon name="check" size={15} color="#FFFFFF" strokeWidth={2.5} />
                   <Text style={styles.bgReviewButtonText}>
-                    🍽️ Tabağı İncele & Günlüğe Onayla
+                    Tabağı İncele & Günlüğe Onayla
                   </Text>
                 </TouchableOpacity>
               )}
             </View>
           )}
 
-          {/* Gamification Row (Streak + Health Score) */}
-          <View style={styles.gamificationRow}>
-            <View style={styles.streakPill}>
-              <Text style={styles.streakIcon}>🔥</Text>
-              <Text style={styles.streakText}>{streakDays} Günlük Seri</Text>
+          {/* Compact Header Strip: Streak + Health Score + Today's Date */}
+          <View style={styles.headerStripRow}>
+            <View style={styles.streakChip}>
+              <AppIcon name="flame" size={14} color={isDarkMode ? '#FCD34D' : '#D97706'} />
+              <Text style={styles.streakChipText}>{streakDays} Gün</Text>
             </View>
 
             <View
               style={[
-                styles.healthScorePill,
+                styles.healthChip,
                 summary.healthScore >= 80
-                  ? styles.healthScoreHigh
+                  ? styles.healthChipHigh
                   : summary.healthScore >= 50
-                  ? styles.healthScoreMid
-                  : styles.healthScoreLow,
+                  ? styles.healthChipMid
+                  : styles.healthChipLow,
               ]}
             >
-              <Text style={styles.healthScoreEmoji}>🛡️</Text>
-              <Text style={styles.healthScoreValue}>
-                Sağlık Skoru: {summary.healthScore}/100
+              <AppIcon
+                name="shield"
+                size={14}
+                color={
+                  summary.healthScore >= 80
+                    ? theme.primary
+                    : summary.healthScore >= 50
+                    ? Colors.warning
+                    : Colors.danger
+                }
+              />
+              <Text style={styles.healthChipText} numberOfLines={1}>
+                Skor {summary.healthScore}/100
               </Text>
-              <Text style={styles.healthScoreSub}>• {summary.healthScoreLabel}</Text>
+            </View>
+
+            <View style={styles.dateChip}>
+              <AppIcon name="plan" size={13} color={theme.textMuted} />
+              <Text style={styles.dateChipText} numberOfLines={1}>
+                {compactDateLabel}
+              </Text>
             </View>
           </View>
 
-          {/* Target Celebration Banner */}
-          {summary.calorieProgressPercent >= 100 && (
-            <View style={styles.celebrationBanner}>
-              <Text style={styles.celebrationEmoji}>🎉 🏆</Text>
-              <View style={{ flex: 1, marginLeft: Spacing.sm }}>
-                <Text style={styles.celebrationTitle}>Harika! Günlük Kalori Hedefine Ulaştın!</Text>
-                <Text style={styles.celebrationDesc}>
-                  Beslenme disiplinin mükemmel ilerliyor, sağlıklı yaşam yolculuğunu kutluyoruz!
-                </Text>
-              </View>
-            </View>
+          {/* Bugünün Planı Hero */}
+          <TodayPlanHero
+            plan={activeDietPlan}
+            status={dietPlanStatus}
+            todayCompletions={todayCompletions}
+            regeneratingSlotId={regeneratingSlotId}
+            now={now}
+            isDarkMode={isDarkMode}
+            onMarkEaten={markSlotEaten}
+            onRegenerateSlot={handleRegenerateSlot}
+            onOpenNewPlan={() => setIsNewPlanSheetOpen(true)}
+          />
+
+          {/* Primary Action Row: Yeni Plan Oluştur + Danışmana Sor */}
+          <View style={styles.primaryActionsRow}>
+            <TouchableOpacity
+              style={styles.newPlanActionBtn}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                setIsNewPlanSheetOpen(true);
+              }}
+              activeOpacity={0.85}
+            >
+              <AppIcon name="sparkles" size={16} color={theme.textInverse} />
+              <Text style={styles.newPlanActionText}>Yeni Plan Oluştur</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.askCoachActionBtn}
+              onPress={handleAskConsultant}
+              activeOpacity={0.85}
+            >
+              <AppIcon
+                name="chat"
+                size={16}
+                color={isDarkMode ? theme.primary : Colors.primaryDark}
+              />
+              <Text style={styles.askCoachActionText}>Danışmana Sor</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* SECTION 1 — Yapman Gerekenler (6-Slot Plan Timeline) */}
+          {activeDietPlan && (
+            <PlanTimeline
+              plan={activeDietPlan}
+              todayCompletions={todayCompletions}
+              highlightedSlotId={highlightedSlotId}
+              regeneratingSlotId={regeneratingSlotId}
+              isDarkMode={isDarkMode}
+              onMarkEaten={markSlotEaten}
+              onUnmarkEaten={unmarkSlotEaten}
+              onRegenerateSlot={handleRegenerateSlot}
+            />
           )}
 
-          {/* MODERN BENTO HERO CARD: Integrated Calories & Macros */}
+          {/* Plan vs Actual Comparison Card */}
+          {activeDietPlan && (
+            <PlanVsActualCard
+              plan={activeDietPlan}
+              todayMeals={todayMeals}
+              todayCompletions={todayCompletions}
+              isDarkMode={isDarkMode}
+            />
+          )}
+
+          {/* SECTION 2 — Yaptıkların (Actual Logged Intake) */}
+          <View style={styles.sectionDividerRow}>
+            <View style={styles.sectionDividerLine} />
+            <Text style={styles.sectionDividerLabel}>YAPTIKLARIN</Text>
+            <View style={styles.sectionDividerLine} />
+          </View>
+
+          {/* Compact Actual Summary Card: CalorieRing + MacroBars + Compact Water Row + Collapsible Details */}
           <View style={styles.card}>
             <View style={styles.cardHeaderRow}>
               <View>
-                <Text style={styles.cardTitle}>Günün Kalori & Makro Dengesi</Text>
+                <View style={styles.actualEyebrowRow}>
+                  <AppIcon name="dashboard" size={13} color={Colors.calories} />
+                  <Text style={styles.actualEyebrowText}>GERÇEKLEŞEN ALIM</Text>
+                </View>
+                <Text style={styles.cardTitle}>Kalori, Makro & Su</Text>
                 <Text style={styles.cardSubtitle}>
                   Kalan: {summary.remainingCalories} kcal • Hedef: {userProfile.targetCalories} kcal
                 </Text>
@@ -375,13 +561,13 @@ export const DashboardScreen: React.FC = () => {
               </View>
             </View>
 
-            {/* Bento Inner Grid: Calorie Ring (Left) + Macro Bars (Right) */}
+            {/* Calorie Ring + 3 Compact Macro Bars */}
             <View style={styles.bentoHeroRow}>
               <View style={styles.bentoRingCol}>
                 <CalorieRing
                   consumedCalories={summary.totalCalories}
                   targetCalories={userProfile.targetCalories}
-                  size={135}
+                  size={128}
                   strokeWidth={11}
                   showRemainingPill={false}
                 />
@@ -401,79 +587,92 @@ export const DashboardScreen: React.FC = () => {
               </View>
             </View>
 
-            {/* Metric Chips Row */}
+            {/* Metric Strip */}
             <View style={styles.metricRow}>
               <View style={styles.metricItem}>
                 <Text style={styles.metricValue}>{summary.totalCalories}</Text>
-                <Text style={styles.metricLabel}>Alınan (kcal)</Text>
+                <Text style={styles.metricLabel}>Alınan</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.metricItem}>
                 <Text style={[styles.metricValue, { color: theme.primary }]}>
                   {summary.remainingCalories}
                 </Text>
-                <Text style={styles.metricLabel}>Kalan (kcal)</Text>
+                <Text style={styles.metricLabel}>Kalan</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.metricItem}>
                 <Text style={styles.metricValue}>{userProfile.targetCalories}</Text>
-                <Text style={styles.metricLabel}>Hedef (kcal)</Text>
+                <Text style={styles.metricLabel}>Hedef</Text>
               </View>
             </View>
 
-            {/* Expandable Micronutrient Accordion */}
-            <TouchableOpacity
-              style={styles.microAccordionBtn}
-              onPress={() => setIsMicroDrawerOpen((prev) => !prev)}
-              activeOpacity={0.75}
-            >
-              <View style={styles.microAccordionTitleRow}>
-                <Text style={styles.microAccordionIcon}>🧬</Text>
-                <Text style={styles.microAccordionTitle}>
-                  Mikro Besin & Lif Detayları ({summary.totalFiber}g Lif)
-                </Text>
-              </View>
-              <Text style={styles.microAccordionChevron}>
-                {isMicroDrawerOpen ? '▴ Gizle' : '▾ Göster'}
-              </Text>
-            </TouchableOpacity>
+            {/* Compact Water Tracker Row */}
+            <View style={styles.compactWaterBox}>
+              <View style={styles.compactWaterTop}>
+                <View style={styles.compactWaterLabelGroup}>
+                  <AppIcon name="droplet" size={15} color={Colors.water} />
+                  <Text style={styles.compactWaterTitle}>Su</Text>
+                  <Text style={styles.compactWaterAmount}>
+                    {waterIntakeMl.toLocaleString('tr-TR')} /{' '}
+                    {userProfile.waterGoalMl.toLocaleString('tr-TR')} ml
+                  </Text>
+                </View>
 
-            {isMicroDrawerOpen && (
-              <View style={styles.microDrawerContainer}>
-                <View style={styles.microItemRow}>
-                  <Text style={styles.microItemLabel}>🌾 Diyet Lifi</Text>
-                  <Text style={styles.microItemValue}>{summary.totalFiber}g / 28g</Text>
-                </View>
-                <View style={styles.microDivider} />
-                <View style={styles.microItemRow}>
-                  <Text style={styles.microItemLabel}>🍯 Serbest Şeker</Text>
-                  <Text style={styles.microItemValue}>{summary.totalSugar}g / 35g (limit)</Text>
-                </View>
-                <View style={styles.microDivider} />
-                <View style={styles.microItemRow}>
-                  <Text style={styles.microItemLabel}>🧂 Sodyum / Tuz</Text>
-                  <Text style={styles.microItemValue}>{summary.totalSodium}mg / 2300mg</Text>
+                <View style={styles.compactWaterActions}>
+                  <TouchableOpacity
+                    style={styles.waterBtnPrimary}
+                    onPress={() => handleWaterAdjust(250)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.waterBtnPrimaryText}>+250</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.waterBtnSecondary}
+                    onPress={() => handleWaterAdjust(500)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.waterBtnSecondaryText}>+500</Text>
+                  </TouchableOpacity>
+                  {waterIntakeMl > 0 && (
+                    <TouchableOpacity
+                      style={styles.waterUndoBtn}
+                      onPress={() => handleWaterAdjust(-250)}
+                      activeOpacity={0.75}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    >
+                      <Text style={styles.waterUndoText}>-250</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
-            )}
-          </View>
 
-          {/* Interactive Water Tracker Card */}
-          <View style={styles.card}>
-            <WaterTracker
-              currentMl={waterIntakeMl}
-              goalMl={userProfile.waterGoalMl}
-              onAddWater={addWater}
+              <View style={styles.waterTrackBar}>
+                <View style={[styles.waterProgressBar, { width: `${waterPercent}%` }]} />
+              </View>
+            </View>
+
+            {/* Collapsible Details: Micronutrients & Weekly Trend */}
+            <ActualDetailsDrawer
+              totalFiber={summary.totalFiber}
+              totalSugar={summary.totalSugar}
+              totalSodium={summary.totalSodium}
+              todayCalories={summary.totalCalories}
+              targetCalories={userProfile.targetCalories}
+              dailyHistory={dailyHistory}
+              todayDate={todayDate}
+              isDarkMode={isDarkMode}
+              onOpenAnalytics={() => setActiveSegment('analytics')}
             />
           </View>
 
-          {/* Categorized Meals Card with Modern Interactive Slots */}
+          {/* Logged Meals Card */}
           <View style={styles.card}>
             <View style={styles.mealsHeaderRow}>
               <View style={styles.mealsTitleGroup}>
                 <Text style={styles.sectionTitle}>Bugün Tüketilen Öğünler</Text>
                 <Text style={styles.mealsSubtitleText}>
-                  {todayMeals.length} kayıtlı öğün • Birim ve gramaj düzenlenebilir
+                  {todayMeals.length} kayıtlı öğün • Düzenlemek için öğüne dokun
                 </Text>
               </View>
 
@@ -483,7 +682,8 @@ export const DashboardScreen: React.FC = () => {
                   onPress={() => setIsFoodSearchOpen(true)}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.foodSearchBtnText}>🔍 Yemek Ara</Text>
+                  <AppIcon name="search" size={12} color={theme.textInverse} />
+                  <Text style={styles.foodSearchBtnText}>Yemek Ara</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -491,7 +691,12 @@ export const DashboardScreen: React.FC = () => {
                   onPress={() => setIsRecipeBuilderOpen(true)}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.recipeBuilderBtnText}>👩‍🍳 Tarif</Text>
+                  <AppIcon
+                    name="plus"
+                    size={12}
+                    color={isDarkMode ? theme.primary : Colors.primaryDark}
+                  />
+                  <Text style={styles.recipeBuilderBtnText}>Tarif</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -538,6 +743,16 @@ export const DashboardScreen: React.FC = () => {
           </View>
         </ScrollView>
       )}
+
+      {/* New Daily Diet Plan Modal Sheet */}
+      <NewPlanSheet
+        visible={isNewPlanSheetOpen}
+        defaultTargetCalories={userProfile.targetCalories}
+        isGenerating={dietPlanStatus === 'generating'}
+        isDarkMode={isDarkMode}
+        onClose={() => setIsNewPlanSheetOpen(false)}
+        onSubmit={generateDietPlan}
+      />
 
       {/* Edit Portion Modal */}
       {selectedMealForEdit && (
@@ -605,6 +820,8 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     segmentBtn: {
       flex: 1,
+      flexDirection: 'row',
+      gap: 6,
       paddingVertical: Spacing.sm,
       alignItems: 'center',
       justifyContent: 'center',
@@ -621,6 +838,132 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     segmentTextActive: {
       color: isDarkMode ? theme.primary : Colors.primaryDark,
     },
+    headerStripRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.xs + 2,
+      marginBottom: Spacing.md,
+    },
+    streakChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: isDarkMode ? '#1E293B' : '#FEF3C7',
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 6,
+      borderRadius: BorderRadius.full,
+      borderWidth: 1,
+      borderColor: isDarkMode ? '#334155' : '#FDE68A',
+    },
+    streakChipText: {
+      ...Typography.tiny,
+      fontWeight: '700',
+      color: isDarkMode ? '#FCD34D' : '#92400E',
+    },
+    healthChip: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 6,
+      borderRadius: BorderRadius.full,
+      borderWidth: 1,
+    },
+    healthChipHigh: {
+      backgroundColor: isDarkMode ? '#064E3B' : '#ECFDF5',
+      borderColor: isDarkMode ? '#047857' : '#A7F3D0',
+    },
+    healthChipMid: {
+      backgroundColor: isDarkMode ? '#78350F' : '#FFFBEB',
+      borderColor: isDarkMode ? '#B45309' : '#FDE68A',
+    },
+    healthChipLow: {
+      backgroundColor: isDarkMode ? '#7F1D1D' : '#FEF2F2',
+      borderColor: isDarkMode ? '#B91C1C' : '#FECACA',
+    },
+    healthChipText: {
+      ...Typography.tiny,
+      fontWeight: '700',
+      color: theme.textPrimary,
+    },
+    dateChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: theme.surface,
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 6,
+      borderRadius: BorderRadius.full,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    dateChipText: {
+      ...Typography.tiny,
+      fontWeight: '600',
+      color: theme.textSecondary,
+    },
+    primaryActionsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      marginBottom: Spacing.md,
+    },
+    newPlanActionBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      backgroundColor: theme.primary,
+      paddingVertical: Spacing.sm + 4,
+      paddingHorizontal: Spacing.md,
+      borderRadius: BorderRadius.lg,
+      ...Shadows.glow,
+    },
+    newPlanActionText: {
+      ...Typography.captionBold,
+      fontSize: 13,
+      color: theme.textInverse,
+    },
+    askCoachActionBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryMuted,
+      paddingVertical: Spacing.sm + 4,
+      paddingHorizontal: Spacing.md,
+      borderRadius: BorderRadius.lg,
+      borderWidth: 1,
+      borderColor: isDarkMode ? '#047857' : '#A7F3D0',
+    },
+    askCoachActionText: {
+      ...Typography.captionBold,
+      fontSize: 13,
+      color: isDarkMode ? theme.primary : Colors.primaryDark,
+    },
+    sectionDividerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: Spacing.sm,
+      marginTop: Spacing.xs,
+      marginBottom: Spacing.md,
+    },
+    sectionDividerLine: {
+      flex: 1,
+      height: 1,
+      backgroundColor: theme.border,
+    },
+    sectionDividerLabel: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 1,
+      color: theme.textMuted,
+    },
     card: {
       backgroundColor: theme.surface,
       borderRadius: BorderRadius.xl,
@@ -635,6 +978,19 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       justifyContent: 'space-between',
       alignItems: 'flex-start',
       marginBottom: Spacing.sm,
+    },
+    actualEyebrowRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      marginBottom: 3,
+    },
+    actualEyebrowText: {
+      ...Typography.tiny,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 0.6,
+      color: Colors.calories,
     },
     cardTitle: {
       ...Typography.h3,
@@ -661,7 +1017,7 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       marginTop: Spacing.xs,
     },
     bentoRingCol: {
-      width: 135,
+      width: 128,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -685,160 +1041,95 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     metricValue: {
       ...Typography.h2,
-      fontSize: 20,
+      fontSize: 18,
       color: theme.textPrimary,
     },
     metricLabel: {
       ...Typography.tiny,
       color: theme.textMuted,
-      marginTop: 2,
+      marginTop: 1,
     },
     divider: {
       width: 1,
-      height: 28,
+      height: 24,
       backgroundColor: theme.border,
     },
-    microAccordionBtn: {
+    compactWaterBox: {
+      marginTop: Spacing.md,
+      paddingTop: Spacing.md,
+      borderTopWidth: 1,
+      borderTopColor: theme.border,
+    },
+    compactWaterTop: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      marginTop: Spacing.md,
-      paddingVertical: Spacing.xs + 2,
-      paddingHorizontal: Spacing.md,
-      backgroundColor: theme.surfaceSubtle,
-      borderRadius: BorderRadius.lg,
-      borderWidth: 1,
-      borderColor: theme.border,
+      flexWrap: 'wrap',
+      gap: Spacing.xs,
+      marginBottom: Spacing.xs + 2,
     },
-    microAccordionTitleRow: {
+    compactWaterLabelGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+    },
+    compactWaterTitle: {
+      ...Typography.captionBold,
+      color: theme.textPrimary,
+    },
+    compactWaterAmount: {
+      ...Typography.tiny,
+      color: theme.textMuted,
+      fontWeight: '600',
+    },
+    compactWaterActions: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
     },
-    microAccordionIcon: {
-      fontSize: 13,
+    waterBtnPrimary: {
+      backgroundColor: Colors.water,
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
     },
-    microAccordionTitle: {
-      ...Typography.captionBold,
-      fontSize: 12,
-      color: theme.textSecondary,
-    },
-    microAccordionChevron: {
+    waterBtnPrimaryText: {
       ...Typography.tiny,
-      color: isDarkMode ? theme.primary : Colors.primaryDark,
       fontWeight: '700',
+      color: '#FFFFFF',
     },
-    microDrawerContainer: {
-      marginTop: Spacing.sm,
-      padding: Spacing.md,
-      backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC',
-      borderRadius: BorderRadius.lg,
-      borderWidth: 1,
-      borderColor: theme.border,
+    waterBtnSecondary: {
+      backgroundColor: isDarkMode ? '#1E293B' : Colors.waterLight,
+      paddingHorizontal: Spacing.sm + 2,
+      paddingVertical: 4,
+      borderRadius: BorderRadius.full,
+      borderWidth: isDarkMode ? 1 : 0,
+      borderColor: isDarkMode ? '#334155' : 'transparent',
     },
-    microItemRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 2,
+    waterBtnSecondaryText: {
+      ...Typography.tiny,
+      fontWeight: '700',
+      color: isDarkMode ? '#38BDF8' : Colors.water,
     },
-    microItemLabel: {
-      ...Typography.captionBold,
-      fontSize: 12,
-      color: theme.textPrimary,
+    waterUndoBtn: {
+      paddingHorizontal: 4,
+      paddingVertical: 4,
     },
-    microItemValue: {
-      ...Typography.caption,
-      fontSize: 12,
-      color: theme.textSecondary,
+    waterUndoText: {
+      ...Typography.tiny,
+      color: theme.textMuted,
       fontWeight: '600',
     },
-    microDivider: {
-      height: 1,
-      backgroundColor: theme.border,
-      marginVertical: Spacing.xs,
-    },
-    gamificationRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: Spacing.sm,
-      marginBottom: Spacing.md,
-    },
-    streakPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: isDarkMode ? '#1E293B' : '#FEF3C7',
-      paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.sm - 2,
+    waterTrackBar: {
+      height: 6,
+      backgroundColor: theme.surfaceSubtle,
       borderRadius: BorderRadius.full,
-      borderWidth: 1,
-      borderColor: isDarkMode ? '#334155' : '#FDE68A',
+      overflow: 'hidden',
     },
-    streakIcon: {
-      fontSize: 15,
-      marginRight: 6,
-    },
-    streakText: {
-      ...Typography.captionBold,
-      color: isDarkMode ? '#FCD34D' : '#92400E',
-    },
-    healthScorePill: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: Spacing.md,
-      paddingVertical: Spacing.sm - 2,
+    waterProgressBar: {
+      height: '100%',
+      backgroundColor: Colors.water,
       borderRadius: BorderRadius.full,
-      borderWidth: 1,
-    },
-    healthScoreHigh: {
-      backgroundColor: isDarkMode ? '#064E3B' : '#ECFDF5',
-      borderColor: isDarkMode ? '#047857' : '#A7F3D0',
-    },
-    healthScoreMid: {
-      backgroundColor: isDarkMode ? '#78350F' : '#FFFBEB',
-      borderColor: isDarkMode ? '#B45309' : '#FDE68A',
-    },
-    healthScoreLow: {
-      backgroundColor: isDarkMode ? '#7F1D1D' : '#FEF2F2',
-      borderColor: isDarkMode ? '#B91C1C' : '#FECACA',
-    },
-    healthScoreEmoji: {
-      fontSize: 13,
-      marginRight: 6,
-    },
-    healthScoreValue: {
-      ...Typography.captionBold,
-      color: theme.textPrimary,
-    },
-    healthScoreSub: {
-      ...Typography.tiny,
-      color: theme.textMuted,
-      marginLeft: 4,
-    },
-    celebrationBanner: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: isDarkMode ? '#064E3B' : '#ECFDF5',
-      borderWidth: 1,
-      borderColor: isDarkMode ? '#047857' : '#10B981',
-      borderRadius: BorderRadius.xl,
-      padding: Spacing.md,
-      marginBottom: Spacing.md,
-    },
-    celebrationEmoji: {
-      fontSize: 22,
-    },
-    celebrationTitle: {
-      ...Typography.bodyBold,
-      color: '#10B981',
-      fontSize: 13,
-    },
-    celebrationDesc: {
-      ...Typography.tiny,
-      color: theme.textMuted,
-      marginTop: 2,
     },
     mealsHeaderRow: {
       flexDirection: 'row',
@@ -850,7 +1141,7 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     },
     mealsTitleGroup: {
       flex: 1,
-      minWidth: 160,
+      minWidth: 150,
       marginRight: Spacing.xs,
     },
     sectionTitle: {
@@ -869,6 +1160,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       flexShrink: 0,
     },
     foodSearchBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
       backgroundColor: theme.primary,
       paddingHorizontal: Spacing.sm + 2,
       paddingVertical: 6,
@@ -881,6 +1175,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
       fontWeight: '700',
     },
     recipeBuilderBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
       backgroundColor: isDarkMode ? theme.primaryMuted : Colors.primaryLight,
       paddingHorizontal: Spacing.sm + 2,
       paddingVertical: 6,
@@ -955,12 +1252,9 @@ const createStyles = (theme: ThemeColors, isDarkMode: boolean) =>
     bgDismissBtn: {
       padding: Spacing.xs,
     },
-    bgDismissText: {
-      fontSize: 14,
-      color: theme.textMuted,
-      fontWeight: '700',
-    },
     bgReviewButton: {
+      flexDirection: 'row',
+      gap: 6,
       backgroundColor: '#10B981',
       borderRadius: BorderRadius.lg,
       paddingVertical: Spacing.sm,

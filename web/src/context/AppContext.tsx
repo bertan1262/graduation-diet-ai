@@ -11,6 +11,8 @@ import type {
   BMRCalculationRequest,
   BMRCalculationResponse,
   ClinicalRisksPayload,
+  DietPlan,
+  DietPlanSlot,
   ExchangeCalculationResponse,
   FoodsCatalogResponse,
   HealthResponse,
@@ -24,6 +26,41 @@ import type {
   UserDietContext,
   UserRead,
 } from '../api/types';
+import {
+  SLOT_MEAL_TYPE,
+  buildSlotMealName,
+  getTodayDateKey,
+} from '../components/plan/planHelpers';
+
+const STORAGE_ACTIVE_PLAN = 'dietai_active_diet_plan';
+const STORAGE_PLAN_COMPLETIONS = 'dietai_plan_completions';
+
+type PlanCompletionsMap = Record<string, Partial<Record<MealSlotId, string>>>;
+
+function loadStoredPlan(): DietPlan | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_ACTIVE_PLAN);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DietPlan;
+    if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.slots)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function loadStoredCompletions(): PlanCompletionsMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_PLAN_COMPLETIONS);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PlanCompletionsMap;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 interface AppContextValue {
   activeTab: TabKey;
@@ -73,7 +110,7 @@ interface AppContextValue {
   polishMenuWithAI: (slotId?: MealSlotId) => Promise<void>;
 
   todayMeals: LoggedMeal[];
-  addLoggedMeal: (meal: Omit<LoggedMeal, 'id' | 'loggedAt'> & { fiberGrams?: number; items?: Array<{ food_name: string; portion_grams: number; confidence_score: number; calories: number; protein_grams: number; carbs_grams: number; fat_grams: number; fiber_grams: number }> }) => void;
+  addLoggedMeal: (meal: Omit<LoggedMeal, 'id' | 'loggedAt'> & { fiberGrams?: number; items?: Array<{ food_name: string; portion_grams: number; confidence_score: number; calories: number; protein_grams: number; carbs_grams: number; fat_grams: number; fiber_grams: number }> }) => string;
   removeLoggedMeal: (id: string) => void;
   loggedSuggestedIds: Record<string, boolean>;
   markSuggestedMealLogged: (msgId: string) => void;
@@ -82,6 +119,20 @@ interface AppContextValue {
   resetWater: () => void;
   buildDietContext: () => UserDietContext;
   getClinicalRisks: () => ClinicalRisksPayload;
+
+  activeDietPlan: DietPlan | null;
+  planCompletions: PlanCompletionsMap;
+  todayCompletions: Partial<Record<MealSlotId, string>>;
+  dietPlanStatus: 'idle' | 'generating' | 'error';
+  dietPlanError: string | null;
+  clearDietPlanError: () => void;
+  regeneratingSlotId: MealSlotId | null;
+  generateDietPlan: (opts?: { targetKcal?: number; styleNote?: string }) => Promise<DietPlan | null>;
+  regeneratePlanSlot: (slotId: MealSlotId, styleNote?: string) => Promise<DietPlanSlot | null>;
+  markSlotEaten: (slotId: MealSlotId) => void;
+  unmarkSlotEaten: (slotId: MealSlotId) => void;
+  pendingChatPrompt: string | null;
+  setPendingChatPrompt: (prompt: string | null) => void;
 
   telemetry: TelemetryEntry[];
   clearTelemetry: () => void;
@@ -204,6 +255,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   todayMealsRef.current = todayMeals;
   const [waterIntakeMl, setWaterIntakeMl] = useState<number>(1500);
   const [telemetry, setTelemetry] = useState<TelemetryEntry[]>([]);
+
+  const [activeDietPlan, setActiveDietPlan] = useState<DietPlan | null>(loadStoredPlan);
+  const activeDietPlanRef = useRef<DietPlan | null>(activeDietPlan);
+  activeDietPlanRef.current = activeDietPlan;
+
+  const [planCompletions, setPlanCompletions] = useState<PlanCompletionsMap>(loadStoredCompletions);
+  const planCompletionsRef = useRef<PlanCompletionsMap>(planCompletions);
+  planCompletionsRef.current = planCompletions;
+
+  const [dietPlanStatus, setDietPlanStatus] = useState<'idle' | 'generating' | 'error'>('idle');
+  const [dietPlanError, setDietPlanError] = useState<string | null>(null);
+  const [regeneratingSlotId, setRegeneratingSlotId] = useState<MealSlotId | null>(null);
+  const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      if (activeDietPlan) {
+        localStorage.setItem(STORAGE_ACTIVE_PLAN, JSON.stringify(activeDietPlan));
+      } else {
+        localStorage.removeItem(STORAGE_ACTIVE_PLAN);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeDietPlan]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PLAN_COMPLETIONS, JSON.stringify(planCompletions));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [planCompletions]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDarkMode);
@@ -400,12 +484,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch {
         // Offline or meal sync unavailable — keep local meals intact
       }
+      try {
+        const serverPlan = await api.getActiveDietPlan();
+        if (serverPlan) {
+          setActiveDietPlan(serverPlan);
+        }
+      } catch {
+        // Offline or server unavailable — keep locally cached plan if any
+      }
     } catch {
       clearTokens();
       setUser(null);
       setSavedProfile(null);
     }
   }, [recalculateClinical]);
+
+  const generateDietPlan = useCallback(
+    async (opts?: { targetKcal?: number; styleNote?: string }): Promise<DietPlan | null> => {
+      setDietPlanStatus('generating');
+      setDietPlanError(null);
+      try {
+        const targetKcal = Math.round(
+          opts?.targetKcal ?? clinicalResult?.target_calories ?? savedProfile?.target_calories ?? 2000
+        );
+        const plan = await api.generateDietPlan({
+          target_kcal: targetKcal,
+          style_note: opts?.styleNote?.trim() || undefined,
+          gender: profileInput.gender,
+          age: profileInput.age,
+          clinical_risks: getClinicalRisks() as unknown as Record<string, boolean>,
+        });
+        setActiveDietPlan(plan);
+        setDietPlanStatus('idle');
+        const todayKey = getTodayDateKey();
+        setPlanCompletions((prev) => {
+          if (!prev[todayKey]) return prev;
+          const next = { ...prev };
+          delete next[todayKey];
+          return next;
+        });
+        return plan;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Günlük diyet planı oluşturulamadı.';
+        setDietPlanStatus('error');
+        setDietPlanError(msg);
+        return null;
+      }
+    },
+    [clinicalResult, savedProfile, profileInput, getClinicalRisks]
+  );
+
+  const regeneratePlanSlot = useCallback(
+    async (slotId: MealSlotId, styleNote?: string): Promise<DietPlanSlot | null> => {
+      const currentPlan = activeDietPlanRef.current;
+      if (!currentPlan) return null;
+      setRegeneratingSlotId(slotId);
+      setDietPlanError(null);
+      try {
+        const updatedSlot = await api.regenerateDietPlanSlot({
+          plan: currentPlan,
+          slot_id: slotId,
+          style_note: styleNote?.trim() || currentPlan.style_note || undefined,
+        });
+        setActiveDietPlan((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            slots: prev.slots.map((s) => (s.slot_id === slotId ? updatedSlot : s)),
+          };
+        });
+        return updatedSlot;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Öğün alternatifi üretilemedi.';
+        setDietPlanError(msg);
+        return null;
+      } finally {
+        setRegeneratingSlotId(null);
+      }
+    },
+    []
+  );
 
   const saveProfileToDb = useCallback(async () => {
     if (!user) return null;
@@ -414,8 +572,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const me = await api.me();
     setUser(me);
     await recalculateClinical(profileInput);
+    if (!activeDietPlanRef.current) {
+      void generateDietPlan({ targetKcal: prof.target_calories });
+    }
     return prof;
-  }, [user, profileInput, fullName, recalculateClinical]);
+  }, [user, profileInput, fullName, recalculateClinical, generateDietPlan]);
 
   // Initial bootstrap: health + foods catalog + initial clinical & exchange calculations + auth
   useEffect(() => {
@@ -486,6 +647,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // Guest/offline resilience: keep optimistic local meal
           });
       }
+      return localId;
     },
     [user]
   );
@@ -494,6 +656,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (id: string) => {
       const target = todayMealsRef.current.find((m) => m.id === id);
       setTodayMeals((prev) => prev.filter((m) => m.id !== id));
+
+      const todayKey = getTodayDateKey();
+      const todayMap = planCompletionsRef.current[todayKey];
+      if (todayMap) {
+        const matchedSlot = (Object.keys(todayMap) as MealSlotId[]).find(
+          (slotId) => todayMap[slotId] === id
+        );
+        if (matchedSlot) {
+          setPlanCompletions((prev) => {
+            const current = { ...(prev[todayKey] ?? {}) };
+            delete current[matchedSlot];
+            return { ...prev, [todayKey]: current };
+          });
+        }
+      }
 
       if (target?.backendId !== undefined && user && getAccessToken()) {
         void api.deleteMealLog(target.backendId).catch(() => {
@@ -504,13 +681,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user]
   );
 
+  const markSlotEaten = useCallback(
+    (slotId: MealSlotId) => {
+      const plan = activeDietPlanRef.current;
+      if (!plan) return;
+      const slot = plan.slots.find((s) => s.slot_id === slotId);
+      if (!slot) return;
+
+      const todayKey = getTodayDateKey();
+      if (planCompletionsRef.current[todayKey]?.[slotId]) return;
+
+      const totalPortions = slot.exchanges.reduce((sum, ex) => sum + ex.portions, 0);
+      const estimatedGrams = Math.max(100, Math.round(totalPortions * 65 || slot.target_kcal * 0.6));
+
+      const mealId = addLoggedMeal({
+        name: buildSlotMealName(slot),
+        mealType: SLOT_MEAL_TYPE[slotId],
+        portionGrams: estimatedGrams,
+        calories: Math.round(slot.target_kcal),
+        proteinGrams: Math.round(slot.protein_g),
+        carbsGrams: Math.round(slot.carbs_g),
+        fatGrams: Math.round(slot.fat_g),
+      });
+
+      setPlanCompletions((prev) => ({
+        ...prev,
+        [todayKey]: {
+          ...(prev[todayKey] ?? {}),
+          [slotId]: mealId,
+        },
+      }));
+    },
+    [addLoggedMeal]
+  );
+
+  const unmarkSlotEaten = useCallback(
+    (slotId: MealSlotId) => {
+      const todayKey = getTodayDateKey();
+      const mealId = planCompletionsRef.current[todayKey]?.[slotId];
+      if (mealId) {
+        removeLoggedMeal(mealId);
+      }
+      setPlanCompletions((prev) => {
+        const current = { ...(prev[todayKey] ?? {}) };
+        delete current[slotId];
+        return { ...prev, [todayKey]: current };
+      });
+    },
+    [removeLoggedMeal]
+  );
+
+  const todayKey = getTodayDateKey();
+  const todayCompletions = planCompletions[todayKey] ?? {};
+
   const buildDietContext = useCallback((): UserDietContext => {
     const consumedCalories = Math.round(todayMeals.reduce((acc, m) => acc + m.calories, 0));
     const consumedProtein = Math.round(todayMeals.reduce((acc, m) => acc + m.proteinGrams, 0));
     const consumedCarbs = Math.round(todayMeals.reduce((acc, m) => acc + m.carbsGrams, 0));
     const consumedFat = Math.round(todayMeals.reduce((acc, m) => acc + m.fatGrams, 0));
 
-    const targetCalories = Math.round(clinicalResult?.target_calories ?? 2000);
+    const targetCalories = Math.round(
+      activeDietPlan?.target_kcal ?? clinicalResult?.target_calories ?? 2000
+    );
+    const currentDayCompletions = planCompletions[getTodayDateKey()] ?? {};
+
     return {
       targetCalories,
       consumedCalories,
@@ -528,8 +762,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetWeightKg: clinicalResult?.ideal_weight_kg,
       bmr: Math.round(clinicalResult?.bmr ?? 1750),
       recentMealNames: todayMeals.slice(0, 5).map((m) => m.name),
+      activePlan: activeDietPlan
+        ? {
+            title: activeDietPlan.title,
+            targetKcal: Math.round(activeDietPlan.target_kcal),
+            slots: activeDietPlan.slots.map((s) => ({
+              slotId: s.slot_id,
+              label: s.label,
+              time: s.time,
+              instructions: s.instructions,
+              targetKcal: Math.round(s.target_kcal),
+              done: Boolean(currentDayCompletions[s.slot_id]),
+            })),
+          }
+        : undefined,
     };
-  }, [todayMeals, clinicalResult, waterIntakeMl, profileInput]);
+  }, [todayMeals, clinicalResult, waterIntakeMl, profileInput, activeDietPlan, planCompletions]);
 
   return (
     <AppContext.Provider
@@ -561,6 +809,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setUser(null);
           setSavedProfile(null);
           setTodayMeals(INITIAL_MEALS);
+          setActiveDietPlan(null);
+          setPlanCompletions({});
+          setDietPlanError(null);
+          setDietPlanStatus('idle');
         },
         refreshAccount,
         fullName,
@@ -591,6 +843,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetWater: () => setWaterIntakeMl(0),
         buildDietContext,
         getClinicalRisks,
+        activeDietPlan,
+        planCompletions,
+        todayCompletions,
+        dietPlanStatus,
+        dietPlanError,
+        clearDietPlanError: () => setDietPlanError(null),
+        regeneratingSlotId,
+        generateDietPlan,
+        regeneratePlanSlot,
+        markSlotEaten,
+        unmarkSlotEaten,
+        pendingChatPrompt,
+        setPendingChatPrompt,
         telemetry,
         clearTelemetry: () => setTelemetry([]),
         loggedSuggestedIds,

@@ -1,9 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, RefreshCw, Sparkles, Wand2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  Clock,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  UtensilsCrossed,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { api } from '../api/client';
 import type { MealPlanDay, MealSlotId } from '../api/types';
 import { useApp } from '../context/AppContext';
 import { DonutChart } from '../components/DonutChart';
+import { NewPlanModal } from '../components/plan/NewPlanModal';
+import { formatPortions } from '../components/plan/planHelpers';
 
 const CATEGORY_TABS = [
   { id: 'all', label: 'Tümü' },
@@ -29,6 +42,17 @@ export const PlanScreen: React.FC = () => {
     polishedNotes,
     isPolishingMenu,
     polishMenuWithAI,
+    activeDietPlan,
+    todayCompletions,
+    dietPlanStatus,
+    dietPlanError,
+    clearDietPlanError,
+    regeneratingSlotId,
+    generateDietPlan,
+    regeneratePlanSlot,
+    markSlotEaten,
+    unmarkSlotEaten,
+    getClinicalRisks,
   } = useApp();
 
   const [subTab, setSubTab] = useState<'exchanges' | 'weekly'>('exchanges');
@@ -37,6 +61,7 @@ export const PlanScreen: React.FC = () => {
   const [selectedDayIdx, setSelectedDayIdx] = useState<number>(0);
   const [loadingWeekly, setLoadingWeekly] = useState<boolean>(false);
   const [weeklyError, setWeeklyError] = useState<string | null>(null);
+  const [newPlanModalOpen, setNewPlanModalOpen] = useState<boolean>(false);
 
   const loadWeeklyPlan = async () => {
     setLoadingWeekly(true);
@@ -85,8 +110,206 @@ export const PlanScreen: React.FC = () => {
 
   const activeDay = weeklyPlan[selectedDayIdx];
 
+  const handleGenerateNewPlan = async (opts: { targetKcal: number; styleNote?: string }) => {
+    const res = await generateDietPlan(opts);
+    if (res) setNewPlanModalOpen(false);
+  };
+
   return (
     <div className="space-y-4 pb-6">
+      {/* Top Section: Klinik Günlük Diyet Planım */}
+      <section className="rounded-3xl bg-white dark:bg-[#151D2F] border border-emerald-500/30 p-4 shadow-xs space-y-3.5">
+        <div className="flex items-start justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <UtensilsCrossed className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Klinik Günlük Diyet Planım
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {activeDietPlan
+                  ? `${activeDietPlan.title} • ${Math.round(activeDietPlan.target_kcal)} kcal`
+                  : 'Türk Besin Değişim Listesi uyumlu 6 öğünlük kişisel plan'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNewPlanModalOpen(true)}
+            disabled={dietPlanStatus === 'generating'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+          >
+            {dietPlanStatus === 'generating' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            Yeni Plan Oluştur
+          </button>
+        </div>
+
+        {dietPlanError && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+              <span className="break-words">{dietPlanError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearDietPlanError}
+              aria-label="Hata mesajını kapat"
+              className="p-1 rounded-lg hover:bg-rose-500/15 shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {dietPlanStatus === 'generating' && !activeDietPlan ? (
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#1E293B] p-4 flex items-center gap-3">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-500 shrink-0" />
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Kişisel günlük diyet planın hazırlanıyor...
+            </span>
+          </div>
+        ) : !activeDietPlan ? (
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#1E293B]/80 border border-dashed border-slate-300 dark:border-[#27354E] p-4 text-center space-y-2.5">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Henüz aktif bir günlük diyet planın yok. Kalori hedefine ve klinik profiline göre 6 öğünlük plan oluşturabilirsin.
+            </p>
+            <button
+              type="button"
+              onClick={() => setNewPlanModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold transition cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Kişisel Günlük Plan Oluştur
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {activeDietPlan.summary && (
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {activeDietPlan.summary}
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {activeDietPlan.slots.map((slot) => {
+                const isDone = Boolean(todayCompletions[slot.slot_id]);
+                const isRegen = regeneratingSlotId === slot.slot_id;
+                return (
+                  <div
+                    key={slot.slot_id}
+                    className={`rounded-2xl border p-3 space-y-2.5 transition ${
+                      isDone
+                        ? 'bg-emerald-500/5 border-emerald-500/30 dark:bg-emerald-500/10'
+                        : 'bg-slate-50 dark:bg-[#1E293B]/80 border-slate-200 dark:border-[#27354E]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold">
+                            <Clock className="w-2.5 h-2.5" />
+                            {slot.time}
+                          </span>
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            {slot.label}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {Math.round(slot.target_kcal)} kcal • P:{Math.round(slot.protein_g)}g • KH:{Math.round(slot.carbs_g)}g • Y:{Math.round(slot.fat_g)}g
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isDone ? unmarkSlotEaten(slot.slot_id) : markSlotEaten(slot.slot_id)
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                            isDone
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-white dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E] text-slate-600 dark:text-slate-300 hover:border-emerald-500'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" />
+                          {isDone ? 'Yendi' : 'Yedim'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void regeneratePlanSlot(slot.slot_id)}
+                          disabled={isRegen}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E] text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-500 disabled:opacity-40 transition cursor-pointer"
+                          title="Bu öğün için eşdeğer alternatif üret"
+                        >
+                          {isRegen ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-emerald-500" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3" />
+                          )}
+                          Değiştir
+                        </button>
+                      </div>
+                    </div>
+
+                    <ul className="space-y-1">
+                      {slot.instructions.map((line, i) => (
+                        <li
+                          key={i}
+                          className="text-xs text-slate-700 dark:text-slate-200 leading-snug flex items-start gap-1.5"
+                        >
+                          <span className="text-emerald-500 font-bold shrink-0">•</span>
+                          <span>{line}</span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    {slot.exchanges.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {slot.exchanges.map((ex) => (
+                          <span
+                            key={`${slot.slot_id}-${ex.food_id}`}
+                            className="px-2 py-0.5 rounded-lg bg-white dark:bg-[#151D2F] border border-slate-200/80 dark:border-[#27354E] text-[10px] font-semibold text-slate-600 dark:text-slate-300"
+                          >
+                            {ex.label} × {formatPortions(ex.portions)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {activeDietPlan.tips.length > 0 && (
+              <div className="rounded-2xl bg-emerald-500/8 border border-emerald-500/20 p-3 space-y-1">
+                <div className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                  Diyetisyen İpuçları
+                </div>
+                <ul className="space-y-1">
+                  {activeDietPlan.tips.map((tip, idx) => (
+                    <li
+                      key={idx}
+                      className="text-[11px] text-slate-700 dark:text-slate-300 flex items-start gap-1.5"
+                    >
+                      <span className="text-emerald-500 font-bold">•</span>
+                      <span>{tip}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Segmented Switcher */}
       <div className="grid grid-cols-2 p-1 rounded-2xl bg-slate-200/70 dark:bg-[#151D2F] border border-slate-200 dark:border-[#27354E]">
         <button
@@ -447,6 +670,15 @@ export const PlanScreen: React.FC = () => {
           </div>
         </div>
       )}
+
+      <NewPlanModal
+        open={newPlanModalOpen}
+        onClose={() => setNewPlanModalOpen(false)}
+        defaultTargetKcal={targetKcal}
+        clinicalRisks={getClinicalRisks()}
+        isGenerating={dietPlanStatus === 'generating'}
+        onGenerate={handleGenerateNewPlan}
+      />
     </div>
   );
 };

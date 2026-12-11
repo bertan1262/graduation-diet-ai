@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from 'react-native';
 import Svg, { Circle, G } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
@@ -43,8 +44,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const userProfile = useDietStore((state) => state.userProfile);
   const updateProfile = useDietStore((state) => state.updateProfile);
   const startFreshUserSession = useDietStore((state) => state.startFreshUserSession);
+  const generateDietPlan = useDietStore((state) => state.generateDietPlan);
+  const dietPlanStatus = useDietStore((state) => state.dietPlanStatus);
   const isDarkMode = useDietStore((state) => state.isDarkMode);
   const toggleDarkMode = useDietStore((state) => state.toggleDarkMode);
+  const [isPreparingPlan, setIsPreparingPlan] = useState(false);
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
 
@@ -476,6 +480,10 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       dietType,
       mainObstacles,
     });
+
+    // Trigger daily clinical diet plan generation non-blocking using the newly saved profile
+    setIsPreparingPlan(true);
+    generateDietPlan({ targetKcal: calculatedMetrics.targetCalories }).catch(() => {});
 
     if (onComplete) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -951,9 +959,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           onPress={handleFinalizeAndStart}
           activeOpacity={0.85}
         >
-          <Text style={styles.summaryStartButtonText}>
-            {isEditing ? 'Hedeflerimi Güncelle ve Kaydet ✓' : 'Hadi Başlayalım! 🚀'}
-          </Text>
+          {isPreparingPlan || dietPlanStatus === 'generating' ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <ActivityIndicator size="small" color="#FFFFFF" />
+              <Text style={styles.summaryStartButtonText}>Planın hazırlanıyor ✨</Text>
+            </View>
+          ) : (
+            <Text style={styles.summaryStartButtonText}>
+              {isEditing ? 'Hedeflerimi Güncelle ve Kaydet ✓' : 'Hadi Başlayalım! 🚀'}
+            </Text>
+          )}
         </TouchableOpacity>
 
         <TouchableOpacity

@@ -155,6 +155,10 @@ export const ChatScreen: React.FC = () => {
     runAutoDistribute,
     loggedSuggestedIds,
     markSuggestedMealLogged,
+    activeDietPlan,
+    todayCompletions,
+    pendingChatPrompt,
+    setPendingChatPrompt,
   } = useApp();
 
   const [sessionId, setSessionId] = useState<string | null>(() => localStorage.getItem('dietai_chat_session'));
@@ -167,6 +171,8 @@ export const ChatScreen: React.FC = () => {
   const [activeWorkflowStage, setActiveWorkflowStage] = useState<number | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const handleSendRef = useRef<(customText?: string) => Promise<void>>(async () => {});
+  const consumedPendingRef = useRef<string | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -183,7 +189,11 @@ export const ChatScreen: React.FC = () => {
           localStorage.setItem('dietai_chat_session', hist.session_id);
         }
         if (hist.messages.length > 0) {
-          setMessages([WELCOME_MSG, ...hist.messages]);
+          setMessages((prev) => {
+            const historyIds = new Set(hist.messages.map((m) => m.id));
+            const localExtra = prev.filter((m) => !m.isWelcome && !historyIds.has(m.id));
+            return [WELCOME_MSG, ...hist.messages, ...localExtra];
+          });
         }
       } catch {
         // ignore if no history
@@ -300,6 +310,19 @@ export const ChatScreen: React.FC = () => {
       setSending(false);
     }
   };
+  handleSendRef.current = handleSend;
+
+  useEffect(() => {
+    if (!pendingChatPrompt || sending) return;
+    if (consumedPendingRef.current === pendingChatPrompt) return;
+    const promptToSend = pendingChatPrompt;
+    consumedPendingRef.current = promptToSend;
+    setPendingChatPrompt(null);
+    setInput('');
+    void handleSendRef.current(promptToSend).finally(() => {
+      consumedPendingRef.current = null;
+    });
+  }, [pendingChatPrompt, sending, setPendingChatPrompt]);
 
   const handleExtractProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -392,8 +415,13 @@ export const ChatScreen: React.FC = () => {
             🤖
           </div>
           <div>
-            <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
               DietAI Diyetisyen
+              {activeDietPlan && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                  Aktif Plan: {activeDietPlan.slots.filter((s) => Boolean(todayCompletions[s.slot_id])).length}/{activeDietPlan.slots.length}
+                </span>
+              )}
               {activeWorkflowStage && (
                 <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-500 text-[10px]">
                   Sihirbaz Stage {activeWorkflowStage}/4
@@ -607,6 +635,9 @@ export const ChatScreen: React.FC = () => {
       {/* Quick Prompt & Guardrail Test Chips */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {[
+          { label: 'Bugünkü planım ne?', text: 'Bugünkü planım ne?' },
+          { label: 'Akşam yemeğimi değiştir', text: 'Akşam yemeğimi değiştir' },
+          { label: 'Plana ne kadar uydum?', text: 'Plana ne kadar uydum?' },
           { label: '🍽️ Akşam ne yiyeyim?', text: 'Bugün kalan kalorime göre akşam ne yemeliyim?' },
           { label: '💪 Protein açığım', text: 'Günlük protein hedefimi tamamlamak için 3 pratik öneri ver.' },
           { label: '⚖️ 1 değişim ekmek?', text: '1 porsiyon ekmek değişimi yerine ne yiyebilirim?' },

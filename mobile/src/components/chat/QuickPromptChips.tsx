@@ -11,12 +11,20 @@ import { getThemeColors } from '../../constants/colors';
 import { Spacing, BorderRadius, Typography } from '../../constants/theme';
 import { useDietStore } from '../../store/useDietStore';
 import { useLiveToday } from '../../utils/dateUtils';
+import { AppIcon, AppIconName } from '../common/AppIcon';
 
 export interface PromptItem {
   id: string;
-  icon: string;
+  icon?: string;
+  iconName?: AppIconName;
   text: string;
 }
+
+const PLAN_PROMPTS: PromptItem[] = [
+  { id: 'p1', iconName: 'plan', text: 'Bugünkü planım ne?' },
+  { id: 'p2', iconName: 'sparkles', text: 'Akşam yemeğimi değiştir' },
+  { id: 'p3', iconName: 'check', text: 'Plana ne kadar uydum?' },
+];
 
 const MORNING_PROMPTS: PromptItem[] = [
   { id: 'm1', icon: '🍳', text: 'Kahvaltıda ne önerirsin?' },
@@ -40,6 +48,7 @@ const EVENING_PROMPTS: PromptItem[] = [
 ];
 
 const ALL_PROMPTS: PromptItem[] = [
+  ...PLAN_PROMPTS,
   ...MORNING_PROMPTS,
   ...AFTERNOON_PROMPTS,
   ...EVENING_PROMPTS,
@@ -82,7 +91,10 @@ export const QuickPromptChips: React.FC<QuickPromptChipsProps> = ({
     }
   }, [now]);
 
-  const displayedPrompts = filterMode === 'auto' ? timeContext.prompts : ALL_PROMPTS;
+  const displayedPrompts = useMemo(
+    () => (filterMode === 'auto' ? [...PLAN_PROMPTS, ...timeContext.prompts] : ALL_PROMPTS),
+    [filterMode, timeContext.prompts]
+  );
 
   return (
     <View
@@ -144,7 +156,13 @@ export const QuickPromptChips: React.FC<QuickPromptChipsProps> = ({
             disabled={disabled}
             activeOpacity={0.75}
           >
-            <Text style={styles.chipIcon}>{item.icon}</Text>
+            {item.iconName ? (
+              <View style={styles.chipIconWrap}>
+                <AppIcon name={item.iconName} size={13} color={theme.primary} strokeWidth={2.2} />
+              </View>
+            ) : (
+              <Text style={styles.chipIcon}>{item.icon}</Text>
+            )}
             <Text
               style={[styles.chipText, { color: theme.textSecondary }]}
               numberOfLines={1}
@@ -189,6 +207,11 @@ const styles = StyleSheet.create({
   },
   chipDisabled: {
     opacity: 0.5,
+  },
+  chipIconWrap: {
+    marginRight: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   chipIcon: {
     fontSize: 13,

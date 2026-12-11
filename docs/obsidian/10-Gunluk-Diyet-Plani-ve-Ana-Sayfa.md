@@ -1,0 +1,134 @@
+---
+title: "Günlük 6 Öğün Klinik Diyet Planı ve Ana Sayfa Entegrasyonu"
+date: 2026-12-11
+tags:
+  - bitirme-projesi
+  - diet-ai
+  - diyet-plani
+  - besin-degisim-listesi
+  - backend-api
+  - ana-sayfa
+author: "Ali Eren Özer"
+status: "aktif"
+---
+
+# 🥗 Günlük 6 Öğün Klinik Diyet Planı ve Ana Sayfa Entegrasyonu
+
+> Ana Dokümantasyon Merkezi: [[00-Ana-Giris]]
+> İlgili Belgeler: [[09-Klinik-Hesaplama-Web-Test-ve-Xcode-iOS-Rehberi]], [[05-Sistem-Mimarisi-ve-Veri-Akisi]], [[04-Mobil-Gelistirici-Yapim-Plani-Bertan]]
+
+Bu belge, **DietAI** ana sayfasında kullanıcıya sunulan **6 öğünlük klinik günlük diyet planı** mimarisini, arka yüz (FastAPI + PostgreSQL) uç noktalarını, tek çağrılı LLM Türkçeleştirme + deterministik yedek mekanizmasını ve AI Danışman sohbet bağlamına (`AKTİF DİYET PLANI`) entegrasyonunu açıklar.
+
+---
+
+## 1. Mimari Genel Bakış
+
+Günlük diyet planı motoru, [[09-Klinik-Hesaplama-Web-Test-ve-Xcode-iOS-Rehberi]] belgesinde tanımlanan **Türkiye Besin Değişim Listesi** çekirdeğini (`backend/app/services/exchanges.py`) temel alır ve kalori/makro matematiğini tamamen deterministik katmanda tutar:
+
+1. **Hedef Kalori Çözümleme:** İstek gövdesindeki `target_kcal`, yoksa oturum açmış kullanıcının `user_profiles.target_calories` değeri, o da yoksa `2000 kcal` varsayılanı kullanılır.
+2. **Şablon Seçimi & Kalibrasyon:** `get_closest_preset(target)` ile en yakın klinik değişim şablonu (`1200–2200 kcal`) seçilir ve 0.5 porsiyonluk dengeli adımlarla toplam öğün kalorisi şablon hedefine ±%2 aralığında kalibre edilir.
+3. **Largest Remainder 6 Öğün Dağıtımı:** `auto_distribute_exchanges(...)` tüm değişimleri 0 artık bırakacak şekilde 6 sabit zaman dilimine dağıtır:
+   - `breakfast` — **Sabah Kahvaltısı** (`08:00`)
+   - `snack1` — **Ara Öğün 1** (`10:30`)
+   - `lunch` — **Öğle Yemeği** (`13:00`)
+   - `snack2` — **Ara Öğün 2** (`16:00`)
+   - `dinner` — **Akşam Yemeği** (`19:00`)
+   - `snack3` — **Gece Ara Öğünü** (`21:30`)
+4. **Tek Çağrılı AI Türkçeleştirme + Deterministik Yedek:**
+   - 6 öğünün tamamı, plan başlığı (`title`), kısa özet (`summary`) ve 3 klinik ipucu (`tips`) yerel LLM servisine tek bir istekte gönderilir.
+   - AI servisi çevrimdışıysa veya geçersiz JSON dönerse `deterministic-exchange-mapper` (`ai_available: false`) devreye girerek değişim porsiyonlarına birebir sadık Türkçe ev ölçülü yönergeler üretir.
+5. **PostgreSQL Kalıcılığı (`diet_plans`):**
+   - Yeni `DietPlanRecord` tablosu (`id`, `user_id`, `is_active`, `plan_json`, `created_at`) oturum açmış kullanıcıların aktif planını saklar.
+   - Yeni bir plan oluşturulduğunda kullanıcının önceki aktif planları otomatik olarak `is_active = false` yapılır.
+6. **AI Danışman Bağlamı (`AKTİF DİYET PLANI`):**
+   - Mobil ve Web istemcileri `UserDietContext.activePlan` alanını sohbet istekleriyle birlikte gönderir.
+   - `prompt_builder.py` sistem istemine her öğünün saatini, adını, yemek yönergelerini ve tamamlanma durumunu (`✓`/`✗`) ekler; asistanın plan sorularını doğrudan bu plandan yanıtlamasını, eşdeğer (equal-value) alternatif önermesini ve değişim porsiyonlarıyla çelişmemesini garanti eder.
+
+---
+
+## 2. Veri Akışı (Mermaid)
+
+```mermaid
+sequenceDiagram
+    participant Client as "Mobil / Web Ana Sayfa"
+    participant API as "FastAPI (/api/v1/diet-plan)"
+    participant Engine as "Exchanges + DietPlan Service"
+    participant AI as "Yerel AI Servisi (LLM)"
+    participant DB as "PostgreSQL (diet_plans)"
+
+    Client->>API: "POST /diet-plan/generate (target_kcal, style_note, risks)"
+    API->>Engine: "Hedef kalori -> Preset -> 6 Öğün Dağıtım & Makro Hesabı"
+    Engine->>AI: "Tek LLM Çağrısı (6 öğün + title + summary + 3 tips)"
+    alt "AI Başarılı ve Geçerli JSON"
+        AI-->>Engine: "Doğal Türkçe Yönergeler (ai_available=true)"
+    else "AI Çevrimdışı veya Hatalı JSON"
+        Engine-->>Engine: "Deterministik Ev Ölçülü Yedek (ai_available=false)"
+    end
+    opt "Oturum Açık Kullanıcı"
+        Engine->>DB: "Önceki aktif planları pasifleştir & yeni planı kaydet"
+    end
+    API-->>Client: "DietPlan (6 slot, exchanges, instructions, tips)"
+
+    Client->>API: "POST /diet-plan/regenerate-slot (plan, slot_id, style_note)"
+    API->>Engine: "Değişimleri Birebir Koru -> Tek Öğün Alternatifi Üret"
+    opt "Aktif Plan Eşleşmesi"
+        Engine->>DB: "plan_json içindeki ilgili slotu güncelle"
+    end
+    API-->>Client: "Güncellenmiş DietPlanSlot"
+```
+
+---
+
+## 3. API Uç Noktaları ve Sözleşme
+
+Tüm uç noktalar `docs/openapi.json` dosyasında tanımlıdır ve `/api/v1/diet-plan` öneki altında sunulur.
+
+| Yöntem | Uç Nokta | Yetkilendirme | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/diet-plan/generate` | Opsiyonel (`get_optional_user`) | 6 öğünlük klinik günlük diyet planı üretir; kullanıcı girişliyse aktif plan olarak veritabanına kaydeder. |
+| `GET` | `/api/v1/diet-plan/active` | Zorunlu (`get_current_user`) | Kullanıcının `is_active = true` olan güncel planını döndürür (yoksa `404`). |
+| `POST` | `/api/v1/diet-plan/regenerate-slot` | Opsiyonel (`get_optional_user`) | Seçilen tek bir öğünün (`slot_id`) değişim porsiyonlarını ve makrolarını değiştirmeden yeni Türkçe yemek önerisi üretir; aktif plan eşleşirse DB kaydını günceller. |
+
+### Temel JSON Şeması (`DietPlan`)
+
+- `id`: UUID (`str`)
+- `created_at`: ISO-8601 UTC zaman damgası (`str`)
+- `title`, `summary`, `tips` (3 madde), `style_note`
+- `target_kcal` (`float`), `preset_kcal` (`int`)
+- `slots` (6 adet `DietPlanSlot`):
+  - `slot_id`, `label`, `time`
+  - `target_kcal`, `protein_g`, `carbs_g`, `fat_g`
+  - `exchanges`: `[{ food_id, label, portions }]`
+  - `instructions`: `["..."]`
+- `ai_available` (`bool`), `model` (`str`)
+
+### Sohbet Bağlamı Genişlemesi (`UserDietContext.activePlan`)
+
+`POST /api/v1/chat/message` ve `POST /api/v1/chat/stream` uç noktaları `user_context.activePlan` nesnesini kabul eder:
+
+```json
+{
+  "title": "1800 kcal Dengeli Plan",
+  "targetKcal": 1800,
+  "slots": [
+    {
+      "slotId": "breakfast",
+      "label": "Sabah Kahvaltısı",
+      "time": "08:00",
+      "instructions": ["2 haşlanmış yumurta", "2 ince dilim tam buğday ekmeği"],
+      "targetKcal": 420,
+      "done": true
+    }
+  ]
+}
+```
+
+---
+
+## 4. Dosya Yapısı ve Doğrulama
+
+- **Model:** `backend/app/models/diet_plan.py` (`DietPlanRecord`, `diet_plans` tablosu)
+- **Şemalar:** `backend/app/schemas/diet_plan.py`, `backend/app/schemas/chat.py` (`ActivePlanContext`)
+- **Servis & Prompt:** `backend/app/services/diet_plan.py`, `backend/app/services/prompt_builder.py`
+- **Router:** `backend/app/api/v1/endpoints/diet_plan.py`
+- **Testler:** `backend/tests/test_diet_plan.py` (mock AI + deterministik yedek kalori sapması ±%5 doğrulaması, DB aktif plan devri, tek öğün yenileme değişim koruması ve sohbet prompt enjeksiyonu)

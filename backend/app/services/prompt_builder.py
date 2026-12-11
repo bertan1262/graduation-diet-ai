@@ -211,6 +211,44 @@ def _render_diet_today(diet: Optional[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _render_active_plan(active_plan: Optional[Dict[str, Any]]) -> str:
+    if not active_plan or not isinstance(active_plan, dict):
+        return ""
+
+    title = str(active_plan.get("title") or "Günlük Diyet Planı").strip()
+    target_kcal = active_plan.get("targetKcal")
+    header = f"AKTİF DİYET PLANI ({title}"
+    if target_kcal is not None:
+        header += f" — {_fmt(target_kcal, 'kcal')}"
+    header += "):"
+
+    lines = [header]
+    slots = active_plan.get("slots") or []
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        done_mark = "✓" if slot.get("done") else "✗"
+        time_str = str(slot.get("time") or "").strip()
+        label = str(slot.get("label") or slot.get("slotId") or "Öğün").strip()
+        slot_kcal = slot.get("targetKcal")
+        kcal_suffix = f" ({_fmt(slot_kcal, 'kcal')})" if slot_kcal is not None else ""
+        raw_inst = slot.get("instructions") or []
+        inst_text = "; ".join(str(item).strip() for item in raw_inst if str(item).strip())
+        if not inst_text:
+            inst_text = "Belirtilmemiş"
+        time_prefix = f"{time_str} " if time_str else ""
+        lines.append(f"- [{done_mark}] {time_prefix}{label}{kcal_suffix}: {inst_text}")
+
+    lines.append(
+        "PLAN REHBERLİĞİ:\n"
+        "- Kullanıcının bugünkü planı, öğünleri veya saatleri hakkındaki sorularını doğrudan yukarıdaki AKTİF DİYET PLANI bölümünden yanıtla.\n"
+        "- Kullanıcı bir öğünü veya besini değiştirmek isterse Türkiye Besin Değişim Listesi'ne göre aynı porsiyon ve kaloride eşdeğer alternatifler öner.\n"
+        "- Tamamlanan (✓) öğünleri takdir edip kalan (✗) öğünleri hatırlatarak plana uyumu motive edici biçimde teşvik et.\n"
+        "- Plandaki değişim porsiyonlarıyla asla çelişme."
+    )
+    return "\n".join(lines)
+
+
 def _calorie_floor(profile: Optional[Dict[str, Any]]) -> int:
     if profile and profile.get("gender") == "male":
         return 1500
@@ -230,6 +268,11 @@ def build_system_prompt(
         _render_profile(profile),
         _render_diet_today(diet_today),
     ]
+    active_plan_section = _render_active_plan(
+        diet_today.get("activePlan") if isinstance(diet_today, dict) else None
+    )
+    if active_plan_section:
+        parts.append(active_plan_section)
     if verdict.sensitive:
         parts.append(SENSITIVE_TOPIC_INSTRUCTION.format(keywords=", ".join(verdict.matched_keywords)).strip())
     return "\n\n".join(parts)

@@ -19,9 +19,18 @@ import {
   DietaryGoal,
   CalculationBasis,
   IngredientEstimate,
+  DietPlan,
+  DietPlanExchange,
+  DietPlanSlot,
+  DietPlanSlotId,
 } from '../types';
 import { useDietStore } from '../store/useDietStore';
 import { secureStorage } from './secureStorage';
+import {
+  DIET_PLAN_SLOTS_META,
+  generateDietPlanOffline,
+  regenerateSlotOffline,
+} from '../utils/dietPlanEngine';
 
 const DEFAULT_DEV_API_URL = 'http://localhost:8000/api/v1';
 const DEFAULT_PROD_API_URL = 'https://api.dietai.app/api/v1';
@@ -327,6 +336,104 @@ function normalizeSuggestedMeal(raw: unknown): SuggestedMealAction | undefined {
     carbsGrams: Number.isFinite(carbsGrams) ? Math.round(carbsGrams * 10) / 10 : 0,
     fatGrams: Number.isFinite(fatGrams) ? Math.round(fatGrams * 10) / 10 : 0,
     fiberGrams,
+  };
+}
+
+const VALID_SLOT_IDS: readonly DietPlanSlotId[] = [
+  'breakfast',
+  'snack1',
+  'lunch',
+  'snack2',
+  'dinner',
+  'snack3',
+];
+
+function isValidDietPlanSlotId(value: unknown): value is DietPlanSlotId {
+  return typeof value === 'string' && VALID_SLOT_IDS.includes(value as DietPlanSlotId);
+}
+
+function mapBackendExchangeToClient(raw: any): DietPlanExchange {
+  return {
+    foodId: String(raw?.food_id ?? raw?.foodId ?? ''),
+    label: String(raw?.label ?? raw?.food_id ?? raw?.foodId ?? 'Besin'),
+    portions: Number(raw?.portions ?? 0) || 0,
+  };
+}
+
+function mapBackendSlotToClient(raw: any, fallbackIndex = 0): DietPlanSlot {
+  const fallbackMeta = DIET_PLAN_SLOTS_META[fallbackIndex] ?? DIET_PLAN_SLOTS_META[0];
+  const rawSlotId = raw?.slot_id ?? raw?.slotId;
+  const slotId: DietPlanSlotId = isValidDietPlanSlotId(rawSlotId)
+    ? rawSlotId
+    : fallbackMeta.slotId;
+  const meta = DIET_PLAN_SLOTS_META.find((m) => m.slotId === slotId) ?? fallbackMeta;
+
+  const rawExchanges = Array.isArray(raw?.exchanges) ? raw.exchanges : [];
+  const rawInstructions = Array.isArray(raw?.instructions) ? raw.instructions : [];
+
+  return {
+    slotId,
+    label: typeof raw?.label === 'string' && raw.label.trim() ? raw.label.trim() : meta.label,
+    time: typeof raw?.time === 'string' && raw.time.trim() ? raw.time.trim() : meta.time,
+    targetKcal: Math.round(Number(raw?.target_kcal ?? raw?.targetKcal ?? 0) || 0),
+    proteinG: Math.round((Number(raw?.protein_g ?? raw?.proteinG ?? 0) || 0) * 10) / 10,
+    carbsG: Math.round((Number(raw?.carbs_g ?? raw?.carbsG ?? 0) || 0) * 10) / 10,
+    fatG: Math.round((Number(raw?.fat_g ?? raw?.fatG ?? 0) || 0) * 10) / 10,
+    exchanges: rawExchanges.map(mapBackendExchangeToClient),
+    instructions: rawInstructions
+      .map((line: unknown) => String(line ?? '').trim())
+      .filter((line: string) => line.length > 0),
+  };
+}
+
+function mapBackendDietPlanToClient(raw: any): DietPlan {
+  const rawSlots = Array.isArray(raw?.slots) ? raw.slots : [];
+  const mappedSlots = rawSlots.map((slot: any, idx: number) => mapBackendSlotToClient(slot, idx));
+
+  return {
+    id: String(raw?.id ?? `plan-${Date.now()}`),
+    createdAt: String(raw?.created_at ?? raw?.createdAt ?? new Date().toISOString()),
+    title: String(raw?.title ?? 'Günlük Klinik Diyet Planı'),
+    targetKcal: Math.round(Number(raw?.target_kcal ?? raw?.targetKcal ?? 2000) || 2000),
+    presetKcal: Math.round(Number(raw?.preset_kcal ?? raw?.presetKcal ?? raw?.target_kcal ?? 2000) || 2000),
+    summary: String(raw?.summary ?? ''),
+    tips: Array.isArray(raw?.tips)
+      ? raw.tips.map((t: unknown) => String(t ?? '').trim()).filter(Boolean)
+      : [],
+    styleNote: raw?.style_note ?? raw?.styleNote ?? null,
+    slots: mappedSlots,
+    aiAvailable: Boolean(raw?.ai_available ?? raw?.aiAvailable ?? false),
+    model: String(raw?.model ?? 'unknown'),
+  };
+}
+
+function mapClientDietPlanToBackend(plan: DietPlan) {
+  return {
+    id: plan.id,
+    created_at: plan.createdAt,
+    title: plan.title,
+    target_kcal: plan.targetKcal,
+    preset_kcal: plan.presetKcal,
+    summary: plan.summary,
+    tips: plan.tips,
+    style_note: plan.styleNote ?? null,
+    slots: plan.slots.map((slot) => ({
+      slot_id: slot.slotId,
+      label: slot.label,
+      time: slot.time,
+      target_kcal: slot.targetKcal,
+      protein_g: slot.proteinG,
+      carbs_g: slot.carbsG,
+      fat_g: slot.fatG,
+      exchanges: slot.exchanges.map((ex) => ({
+        food_id: ex.foodId,
+        label: ex.label,
+        portions: ex.portions,
+      })),
+      instructions: slot.instructions,
+    })),
+    ai_available: plan.aiAvailable,
+    model: plan.model,
   };
 }
 
@@ -804,6 +911,14 @@ export const apiService = {
     if (data?.refresh_token) {
       await secureStorage.setRefreshToken(data.refresh_token);
     }
+    try {
+      const store = useDietStore.getState();
+      if (!store.activeDietPlan) {
+        store.syncActiveDietPlan().catch(() => {});
+      }
+    } catch {
+      // Ignore if store not ready
+    }
     return data as AuthTokenResponse;
   },
 
@@ -839,6 +954,14 @@ export const apiService = {
     }
     if (data?.refresh_token) {
       await secureStorage.setRefreshToken(data.refresh_token);
+    }
+    try {
+      const store = useDietStore.getState();
+      if (!store.activeDietPlan) {
+        store.syncActiveDietPlan().catch(() => {});
+      }
+    } catch {
+      // Ignore if store not ready
     }
     return data as AuthTokenResponse;
   },
@@ -1109,6 +1232,138 @@ export const apiService = {
   },
 
   /**
+   * Generates a 6-slot daily clinical diet plan (`POST /diet-plan/generate`).
+   * Falls back seamlessly to the local offline exchange engine if mock mode is on or backend fails.
+   */
+  async generateDietPlan(opts?: {
+    targetKcal?: number;
+    styleNote?: string;
+    gender?: 'male' | 'female';
+    age?: number;
+    clinicalRisks?: Record<string, boolean>;
+  }): Promise<DietPlan> {
+    if (isMockEnabled()) {
+      await new Promise((r) => setTimeout(r, 350));
+      return generateDietPlanOffline(opts);
+    }
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const payload: Record<string, unknown> = {};
+      if (typeof opts?.targetKcal === 'number' && Number.isFinite(opts.targetKcal) && opts.targetKcal > 0) {
+        payload.target_kcal = opts.targetKcal;
+      }
+      if (opts?.styleNote && opts.styleNote.trim()) {
+        payload.style_note = opts.styleNote.trim().slice(0, 200);
+      }
+      if (opts?.gender) {
+        payload.gender = opts.gender;
+      }
+      if (typeof opts?.age === 'number' && Number.isFinite(opts.age) && opts.age > 0) {
+        payload.age = Math.round(opts.age);
+      }
+      if (opts?.clinicalRisks) {
+        payload.clinical_risks = opts.clinicalRisks;
+      }
+
+      const res = await authorizedFetch(
+        `${baseUrl}/diet-plan/generate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+        45000
+      );
+
+      if (!res.ok) {
+        throw new Error(`Diet plan generate error: HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const mapped = mapBackendDietPlanToClient(data);
+      if (mapped.slots.length > 0) {
+        return mapped;
+      }
+      return generateDietPlanOffline(opts);
+    } catch (err) {
+      console.warn('[generateDietPlan] Live API failed, falling back to offline engine:', err);
+      return generateDietPlanOffline(opts);
+    }
+  },
+
+  /**
+   * Fetches the authenticated user's persisted active diet plan (`GET /diet-plan/active`).
+   * Returns `null` when unauthenticated, in mock mode, on 404, or on network error.
+   */
+  async getActiveDietPlan(): Promise<DietPlan | null> {
+    if (isMockEnabled()) return null;
+    const token = await secureStorage.getAuthToken();
+    if (!token) return null;
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(`${baseUrl}/diet-plan/active`, { method: 'GET' }, 8000);
+      if (!res.ok) return null;
+      const data = await res.json();
+      const mapped = mapBackendDietPlanToClient(data);
+      return mapped.slots.length > 0 ? mapped : null;
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Regenerates equal-value Turkish instructions for a single slot (`POST /diet-plan/regenerate-slot`).
+   * Falls back to `regenerateSlotOffline` when mock mode is enabled or backend fails.
+   */
+  async regenerateDietPlanSlot(
+    plan: DietPlan,
+    slotId: DietPlanSlotId,
+    styleNote?: string
+  ): Promise<DietPlanSlot> {
+    const existingSlot = plan.slots.find((s) => s.slotId === slotId) ?? plan.slots[0];
+
+    if (isMockEnabled()) {
+      await new Promise((r) => setTimeout(r, 300));
+      return regenerateSlotOffline(existingSlot, styleNote);
+    }
+
+    try {
+      const baseUrl = resolveApiBaseUrl();
+      const res = await authorizedFetch(
+        `${baseUrl}/diet-plan/regenerate-slot`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            plan: mapClientDietPlanToBackend(plan),
+            slot_id: slotId,
+            ...(styleNote && styleNote.trim() ? { style_note: styleNote.trim().slice(0, 200) } : {}),
+          }),
+        },
+        30000
+      );
+
+      if (!res.ok) {
+        throw new Error(`Regenerate slot error: HTTP ${res.status}`);
+      }
+
+      const data = await res.json();
+      const idx = Math.max(
+        0,
+        DIET_PLAN_SLOTS_META.findIndex((m) => m.slotId === slotId)
+      );
+      const mapped = mapBackendSlotToClient(data, idx);
+      if (mapped.instructions.length > 0) {
+        return mapped;
+      }
+      return regenerateSlotOffline(existingSlot, styleNote);
+    } catch (err) {
+      console.warn('[regenerateDietPlanSlot] Live API failed, falling back to offline engine:', err);
+      return regenerateSlotOffline(existingSlot, styleNote);
+    }
+  },
+
+  /**
    * Searches foods via backend server-cached Open Food Facts + Turkish catalog (`GET /nutrition/search?q=...`).
    */
   async searchFoods(query: string, limit = 10): Promise<BackendFoodSearchItem[]> {
@@ -1367,6 +1622,34 @@ export function generateContextualMockDietitianReply(
       : context?.goal === 'muscle_gain'
       ? 'kas kazanımı'
       : 'sağlıklı kilo koruma';
+
+  if (
+    context?.activePlan &&
+    (query.includes('plan') || query.includes('uydum') || query.includes('değiştir'))
+  ) {
+    const plan = context.activePlan;
+    const completedCount = plan.slots.filter((s) => s.done).length;
+    const totalCount = plan.slots.length;
+
+    if (query.includes('uydum') || query.includes('değerlendir')) {
+      const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+      const pendingSlots = plan.slots.filter((s) => !s.done).map((s) => `${s.label} (${s.time})`);
+      return `**${plan.title}** planınızda bugün **${completedCount}/${totalCount}** öğünü (%${pct}) tamamladınız.\n\n• **Tüketilen / Hedef:** ${consumedCals} / ${targetCals} kcal\n• **Kalan öğünler:** ${pendingSlots.length > 0 ? pendingSlots.join(', ') : 'Tüm öğünler tamamlandı! 🎉'}\n\nKalan öğünlerde porsiyon dengesini koruyarak günü mükemmel kapatabilirsiniz!`;
+    }
+
+    if (query.includes('değiştir') && query.includes('akşam')) {
+      const dinner = plan.slots.find((s) => s.slotId === 'dinner');
+      return `Mevcut akşam yemeği planınız (~${dinner?.targetKcal ?? 500} kcal):\n${(dinner?.instructions ?? []).map((i) => `• ${i}`).join('\n')}\n\nEşdeğer kalorili alternatif önerim:\n• 2 köfte kadar fırın somon veya ızgara hindi göğsü\n• Bol limonlu Akdeniz yeşilliği salatası (1 tatlı kaşığı zeytinyağı)\n• 3 yemek kaşığı bulgur pilavı veya 1 ince dilim tam buğday ekmeği\n\nAna ekrandaki **"Değiştir"** butonuyla akşam öğününüzü anında yenileyebilirsiniz!`;
+    }
+
+    const slotLines = plan.slots
+      .map(
+        (s) =>
+          `${s.done ? '✓' : '○'} **${s.time} ${s.label}** (${s.targetKcal} kcal): ${s.instructions.join(', ')}`
+      )
+      .join('\n');
+    return `Bugünkü aktif planınız (**${plan.title}** — ${plan.targetKcal} kcal):\n\n${slotLines}\n\nTamamladığınız öğünleri ana ekrandan işaretleyebilir veya istediğiniz öğünü eşdeğer alternatifle değiştirebilirsiniz!`;
+  }
 
   if (query.includes('protein')) {
     const remainingProtein = Math.max(0, proteinTarget - consumedProtein);

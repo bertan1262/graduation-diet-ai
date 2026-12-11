@@ -1,0 +1,665 @@
+"""
+Daily 6-Slot Clinical Diet Plan Generator & Single-Slot Regenerator.
+
+Combines:
+  - Deterministic clinical food exchange presets & Largest Remainder 6-slot distribution
+    from `app.services.exchanges`
+  - Single-call AI Turkish naturalization (title, summary, 3 tips, concrete household-measure
+    instructions across all 6 slots) via `app.services.ai_client`
+  - Guaranteed portion-faithful deterministic fallback when the local AI service is offline
+    or returns malformed JSON
+  - PostgreSQL / SQLAlchemy persistence for authenticated users (`diet_plans` table)
+"""
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from app.models.diet_plan import DietPlanRecord
+from app.models.user import User, UserProfile
+from app.schemas.diet_plan import (
+    DietPlan,
+    DietPlanExchange,
+    DietPlanSlot,
+    DietPlanSlotId,
+)
+from app.services import ai_client
+from app.services.exchanges import (
+    CLINICAL_RISK_DESCRIPTORS,
+    DEFAULT_FOODS,
+    EXCHANGE_VALUES,
+    auto_distribute_exchanges,
+    calculate_exchanges_detailed,
+    compute_meal_distribution,
+    format_portion,
+    get_closest_preset,
+    normalize_clinical_risks,
+)
+from app.services.prompt_builder import (
+    EXCHANGE_REFERENCE_TABLE,
+    GENDER_LABELS,
+    _clean_bullet,
+    build_deterministic_menu_fallback,
+    build_menu_polish_payload,
+    extract_json_object,
+    parse_polished_menu_response,
+    render_clinical_guidance,
+)
+
+logger = logging.getLogger("dietai.diet_plan")
+
+DETERMINISTIC_MODEL = "deterministic-exchange-mapper"
+
+DIET_PLAN_SLOTS: List[Dict[str, str]] = [
+    {"slot_id": "breakfast", "label": "Sabah Kahvaltısı", "time": "08:00"},
+    {"slot_id": "snack1", "label": "Ara Öğün 1", "time": "10:30"},
+    {"slot_id": "lunch", "label": "Öğle Yemeği", "time": "13:00"},
+    {"slot_id": "snack2", "label": "Ara Öğün 2", "time": "16:00"},
+    {"slot_id": "dinner", "label": "Akşam Yemeği", "time": "19:00"},
+    {"slot_id": "snack3", "label": "Gece Ara Öğünü", "time": "21:30"},
+]
+
+SLOT_META_BY_ID: Dict[str, Dict[str, str]] = {s["slot_id"]: s for s in DIET_PLAN_SLOTS}
+FOOD_BY_ID: Dict[str, Dict[str, Any]] = {f["id"]: f for f in DEFAULT_FOODS}
+
+# Balanced 0.5-portion steps used to close the small (~100 kcal) gap between
+# nominal preset kcal and raw exchange sum while keeping clean 0.5 increments.
+_CALIBRATION_STEPS: Tuple[Tuple[str, float], ...] = (
+    ("bread", 0.5),
+    ("meat", 0.5),
+    ("fat", 0.5),
+)
+
+# Alternate Turkish household-measure templates for deterministic single-slot
+# regeneration so offline swaps still produce fresh equal-value suggestions.
+_VARIANT_PHRASES: List[Dict[str, str]] = [
+    {
+        "milk": "su bardağı tam yağlı süt veya yoğurt (200 ml)",
+        "milk_yy": "su bardağı yarım yağlı süt, yoğurt veya sade kefir (200 ml)",
+        "bread": "ince dilim tam buğday / ekşi mayalı ekmek (25 g) veya 3 yk bulgur",
+        "meat": "köfte kadar (30 g) ızgara/haşlama et, tavuk veya balık",
+        "egg_cheese": "adet haşlanmış yumurta veya 1 dilim az yağlı beyaz peynir (30 g)",
+        "vegetable": "porsiyon (6 yk) az yağlı sebze yemeği veya bol söğüş salata",
+        "fruit": "orta boy taze mevsim meyvesi (elma/armut/portakal)",
+        "fat": "tatlı kaşığı zeytinyağı veya 5 adet zeytin",
+        "oil_seed": "porsiyon (2 tam ceviz veya 6-8 çiğ badem/fındık)",
+    },
+    {
+        "milk": "su bardağı ev yoğurdu veya 2 su bardağı ayran (200 ml)",
+        "milk_yy": "su bardağı sade kefir veya yarım yağlı yoğurt (200 ml)",
+        "bread": "porsiyon (3 yemek kaşığı) bulgur pilavı veya 1 küçük kase unsuz çorba",
+        "meat": "köfte büyüklüğünde (30 g) fırın somon, hindi veya ızgara tavuk göğsü",
+        "egg_cheese": "porsiyon yağsız sebzeli omlet veya lor/süzme peynir (30 g)",
+        "vegetable": "porsiyon zeytinyağlı mevsim sebze yemeği veya 1 kase limonlu yeşil salata",
+        "fruit": "porsiyon taze mevsim meyvesi (armut, mandalina veya 1 kase çilek)",
+        "fat": "porsiyon (1/4 avokado veya 1 tatlı kaşığı sızma zeytinyağı)",
+        "oil_seed": "porsiyon çiğ badem/fındık (6-8 adet) veya 2 tam ceviz",
+    },
+    {
+        "milk": "su bardağı süt veya bol naneli cacık (200 ml)",
+        "milk_yy": "su bardağı yarım yağlı ayran/yoğurt veya probiyotik kefir (200 ml)",
+        "bread": "ince dilim ekşi mayalı çavdar ekmeği (25 g) veya 2 yk haşlanmış mercimek",
+        "meat": "köfte kadar (30 g) fırın/haşlama dana eti veya ızgara köfte",
+        "egg_cheese": "porsiyon az yağlı menemen veya 2 parmak az tuzlu beyaz peynir (30 g)",
+        "vegetable": "porsiyon fırın sebze (kabak, brokoli, biber) veya bol söğüş yeşillik",
+        "fruit": "orta boy elma, portakal veya 1 küçük boy muz",
+        "fat": "tatlı kaşığı soğuk sıkım zeytinyağı veya 2 tam ceviz içi",
+        "oil_seed": "porsiyon çiğ kabak çekirdeği/ceviz (2 tam ceviz karşılığı)",
+    },
+]
+
+_DEFAULT_TIPS: List[str] = [
+    "Gün boyu en az 2-2.5 litre su içmeye özen gösterin.",
+    "Öğün saatlerinize düzenli uyarak kan şekeri dengenizi koruyun.",
+    "Haftada en az 3-4 gün 30 dakikalık tempolu yürüyüşle planınızı destekleyin.",
+]
+
+
+def extract_profile_risks(profile: Optional[UserProfile]) -> Dict[str, bool]:
+    if profile is None:
+        return normalize_clinical_risks(None)
+    return normalize_clinical_risks(
+        {
+            "diabetes": profile.has_diabetes,
+            "cholesterol": profile.has_cholesterol,
+            "hypertension": profile.has_hypertension,
+            "b12": profile.has_b12_deficiency,
+            "iron": profile.has_iron_deficiency,
+            "magnesium": profile.has_magnesium_deficiency,
+        }
+    )
+
+
+def _calibrate_exchange_counts(
+    exchange_counts: Dict[str, float],
+    preset_kcal: int,
+) -> Dict[str, float]:
+    """
+    Tops up preset exchange counts in clean 0.5-portion increments when raw exchange
+    calories sit significantly below the nominal preset kcal, keeping total plan kcal
+    within ±2% of `preset_kcal`.
+    """
+    counts = {k: float(v) for k, v in exchange_counts.items() if float(v) > 0}
+    current_kcal = calculate_exchanges_detailed(counts)["kcal"]
+    idx = 0
+    # Bound iterations defensively so we can never loop forever.
+    for _ in range(12):
+        gap = preset_kcal - current_kcal
+        if gap < 30.0:
+            break
+        food_id, step = _CALIBRATION_STEPS[idx % len(_CALIBRATION_STEPS)]
+        step_kcal = EXCHANGE_VALUES[food_id]["kcal"] * step
+        if abs((current_kcal + step_kcal) - preset_kcal) > abs(gap):
+            break
+        counts[food_id] = round(counts.get(food_id, 0.0) + step, 2)
+        current_kcal = calculate_exchanges_detailed(counts)["kcal"]
+        idx += 1
+    return counts
+
+
+def _compute_slot_macros(
+    exchanges: List[DietPlanExchange],
+) -> Tuple[float, float, float, float]:
+    kcal = 0.0
+    protein = 0.0
+    carbs = 0.0
+    fat = 0.0
+    for ex in exchanges:
+        vals = EXCHANGE_VALUES.get(ex.food_id)
+        if not vals:
+            continue
+        kcal += vals["kcal"] * ex.portions
+        protein += vals["protein"] * ex.portions
+        carbs += vals["carb"] * ex.portions
+        fat += vals["fat"] * ex.portions
+    return (
+        round(kcal, 1),
+        round(protein, 1),
+        round(carbs, 1),
+        round(fat, 1),
+    )
+
+
+def _build_base_slots(meal_matrix: Dict[str, Dict[str, float]]) -> List[DietPlanSlot]:
+    dist = compute_meal_distribution(meal_matrix)
+    dist_by_id = {s["slot_id"]: s for s in dist["slots"]}
+
+    slots: List[DietPlanSlot] = []
+    for meta in DIET_PLAN_SLOTS:
+        sid = meta["slot_id"]
+        dist_slot = dist_by_id.get(sid) or {"items": []}
+        exchanges = [
+            DietPlanExchange(
+                food_id=it["food_id"],
+                label=it["label"],
+                portions=float(it["portions"]),
+            )
+            for it in dist_slot["items"]
+        ]
+        target_kcal, protein_g, carbs_g, fat_g = _compute_slot_macros(exchanges)
+        slots.append(
+            DietPlanSlot(
+                slot_id=sid,  # type: ignore[arg-type]
+                label=meta["label"],
+                time=meta["time"],
+                target_kcal=target_kcal,
+                protein_g=protein_g,
+                carbs_g=carbs_g,
+                fat_g=fat_g,
+                exchanges=exchanges,
+                instructions=[],
+            )
+        )
+    return slots
+
+
+def _build_deterministic_tips(clinical_risks: Dict[str, bool]) -> List[str]:
+    tips: List[str] = []
+    for key, desc in CLINICAL_RISK_DESCRIPTORS.items():
+        if clinical_risks.get(key):
+            tips.append(desc["quick_note"])
+        if len(tips) == 3:
+            break
+    for default_tip in _DEFAULT_TIPS:
+        if len(tips) >= 3:
+            break
+        tips.append(default_tip)
+    return tips[:3]
+
+
+def _build_deterministic_summary(
+    preset_kcal: int,
+    clinical_risks: Dict[str, bool],
+    style_note: Optional[str],
+) -> str:
+    active_labels = [
+        desc["label"]
+        for key, desc in CLINICAL_RISK_DESCRIPTORS.items()
+        if clinical_risks.get(key)
+    ]
+    base = (
+        f"Günlük {preset_kcal} kcal hedefine göre Türkiye Besin Değişim Listesi ile "
+        "dengelenmiş 6 öğünlük klinik beslenme planınız."
+    )
+    if active_labels:
+        base += f" Klinik dikkat alanları: {', '.join(active_labels)}."
+    if style_note and style_note.strip():
+        base += f" Tercih notu: {style_note.strip()}."
+    return base
+
+
+def _render_variant_instructions(
+    exchanges: List[DietPlanExchange],
+    variant_index: int,
+    clinical_risks: Optional[Dict[str, bool]] = None,
+) -> List[str]:
+    norm = normalize_clinical_risks(clinical_risks)
+    phrases = _VARIANT_PHRASES[variant_index % len(_VARIANT_PHRASES)]
+    instructions: List[str] = []
+    for ex in exchanges:
+        phrase = phrases.get(ex.food_id, f"porsiyon {ex.label}")
+        if norm["hypertension"]:
+            phrase = phrase.replace("5 adet zeytin", "2 tam tuzsuz ceviz")
+            phrase = phrase.replace("az yağlı beyaz peynir", "az tuzlu ve az yağlı beyaz peynir")
+        if norm["iron"] and ex.food_id == "meat":
+            phrase = f"{phrase} (yanında bol limonlu yeşillik ile)"
+        instructions.append(f"{format_portion(ex.portions)} {phrase}")
+    return instructions
+
+
+def _build_deterministic_slot_variant(
+    slot: DietPlanSlot,
+    clinical_risks: Optional[Dict[str, bool]] = None,
+) -> List[str]:
+    if not slot.exchanges:
+        return []
+    previous_norm = [line.strip().lower() for line in slot.instructions]
+    for idx in range(len(_VARIANT_PHRASES)):
+        candidate = _render_variant_instructions(slot.exchanges, idx, clinical_risks)
+        if [line.strip().lower() for line in candidate] != previous_norm:
+            return candidate
+    # Guaranteed distinct wording if all variants somehow matched
+    return _render_variant_instructions(slot.exchanges, 1, clinical_risks)
+
+
+def build_daily_plan_ai_payload(
+    *,
+    request_id: str,
+    slots: List[DietPlanSlot],
+    target_kcal: float,
+    preset_kcal: int,
+    gender: Optional[str] = None,
+    age: Optional[int] = None,
+    clinical_risks: Optional[Dict[str, Any]] = None,
+    style_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Single LLM request payload generating Turkish instructions for all 6 slots + title, summary, 3 tips."""
+    guidance = render_clinical_guidance(clinical_risks)
+    style_block = (
+        f"\nKULLANICI TERCİH / ALERJİ NOTU (MUTLAKA UY):\n{style_note.strip()[:200]}"
+        if style_note and style_note.strip()
+        else ""
+    )
+
+    slot_lines: List[str] = []
+    for slot in slots:
+        if not slot.exchanges:
+            slot_lines.append(f"- {slot.slot_id} ({slot.time} {slot.label}): BOŞ -> []")
+            continue
+        desc = ", ".join(
+            f"{ex.label}: {format_portion(ex.portions)} porsiyon" for ex in slot.exchanges
+        )
+        slot_lines.append(
+            f"- {slot.slot_id} ({slot.time} {slot.label}, ~{int(round(slot.target_kcal))} kcal): {desc}"
+        )
+
+    system_prompt = (
+        "Sen bir Türk klinik diyetisyen asistanısın.\n"
+        "GÖREVİN: Sana verilen 6 öğünlük besin değişimlerini (porsiyon sayılarını) HİÇ DEĞİŞTİRMEDEN "
+        "evde kolayca hazırlanabilecek, ev ölçüleriyle (su bardağı, yemek kaşığı, dilim, köfte kadar, adet) "
+        "doğal Türkçe günlük diyet planına dönüştürmek ve kısa başlık, özet ile 3 pratik ipucu üretmektir.\n"
+        "KESİN KURALLAR:\n"
+        "1. DEĞİŞİM PORSİYONLARINI ASLA DEĞİŞTİRME, KALORİ UYDURMA, YENİ GRUP EKLEME VEYA ÇIKARMA.\n"
+        "2. Klinik risklere ve kullanıcı tercih/alerji notlarına eksiksiz uy.\n"
+        "3. 'BOŞ' yazan öğünler için boş liste [] döndür.\n"
+        "4. SADECE geçerli tek bir JSON nesnesi döndür; markdown veya açıklama ekleme.\n\n"
+        f"{EXCHANGE_REFERENCE_TABLE}"
+    )
+
+    user_prompt = (
+        f"DANIŞAN: Cinsiyet={GENDER_LABELS.get(gender or '', gender or '-')}, "
+        f"Yaş={age or '-'}, Hedef={int(round(target_kcal))} kcal (Şablon: {preset_kcal} kcal)\n"
+        f"KLİNİK KURALLAR:\n{guidance}{style_block}\n\n"
+        f"6 ÖĞÜN DEĞİŞİM DAĞILIMI (BİREBİR KORU):\n" + "\n".join(slot_lines) + "\n\n"
+        "İSTENEN JSON ŞEMASI:\n"
+        "{\n"
+        '  "title": "Kısa ve motive edici Türkçe başlık",\n'
+        '  "summary": "1-2 cümlelik Türkçe plan özeti",\n'
+        '  "tips": ["İpucu 1", "İpucu 2", "İpucu 3"],\n'
+        '  "slots": {\n'
+        '    "breakfast": ["..."],\n'
+        '    "snack1": ["..."],\n'
+        '    "lunch": ["..."],\n'
+        '    "snack2": ["..."],\n'
+        '    "dinner": ["..."],\n'
+        '    "snack3": ["..."]\n'
+        "  }\n"
+        "}"
+    )
+
+    return {
+        "request_id": request_id,
+        "system_prompt": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+        "prompt": user_prompt,
+        "options": {"temperature": 0.35, "max_tokens": 1100, "language": "tr"},
+    }
+
+
+def parse_daily_plan_ai_response(
+    raw: str,
+    slots: List[DietPlanSlot],
+) -> Optional[Dict[str, Any]]:
+    obj = extract_json_object(raw)
+    if not obj:
+        return None
+
+    slot_container = obj.get("slots") if isinstance(obj.get("slots"), dict) else obj
+
+    parsed_slots: Dict[str, List[str]] = {}
+    parsed_non_empty_count = 0
+    for slot in slots:
+        sid = slot.slot_id
+        if not slot.exchanges:
+            parsed_slots[sid] = []
+            continue
+        raw_items = slot_container.get(sid)
+        if isinstance(raw_items, list):
+            cleaned = [_clean_bullet(item) for item in raw_items if _clean_bullet(item)]
+        elif isinstance(raw_items, str):
+            cleaned = [_clean_bullet(line) for line in raw_items.splitlines() if _clean_bullet(line)]
+        else:
+            cleaned = []
+        if cleaned:
+            parsed_non_empty_count += 1
+        parsed_slots[sid] = cleaned
+
+    if parsed_non_empty_count == 0:
+        return None
+
+    raw_title = obj.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else None
+
+    raw_summary = obj.get("summary") or obj.get("notes")
+    summary = raw_summary.strip() if isinstance(raw_summary, str) and raw_summary.strip() else None
+
+    raw_tips = obj.get("tips")
+    tips: List[str] = []
+    if isinstance(raw_tips, list):
+        tips = [_clean_bullet(t) for t in raw_tips if _clean_bullet(t)][:3]
+
+    return {
+        "slots": parsed_slots,
+        "title": title,
+        "summary": summary,
+        "tips": tips,
+    }
+
+
+def save_active_diet_plan(db: Session, user_id: int, plan: DietPlan) -> DietPlanRecord:
+    """Deactivates any previous active plan for `user_id` and persists the new active plan."""
+    (
+        db.query(DietPlanRecord)
+        .filter(DietPlanRecord.user_id == user_id, DietPlanRecord.is_active.is_(True))
+        .update({"is_active": False}, synchronize_session=False)
+    )
+    record = DietPlanRecord(
+        id=plan.id,
+        user_id=user_id,
+        is_active=True,
+        plan_json=plan.model_dump(),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def get_active_diet_plan(db: Session, user_id: int) -> Optional[DietPlan]:
+    record = (
+        db.query(DietPlanRecord)
+        .filter(DietPlanRecord.user_id == user_id, DietPlanRecord.is_active.is_(True))
+        .order_by(DietPlanRecord.created_at.desc())
+        .first()
+    )
+    if record is None:
+        return None
+    return DietPlan.model_validate(record.plan_json)
+
+
+def update_active_diet_plan_slot(
+    db: Session,
+    user_id: int,
+    plan_id: str,
+    updated_slot: DietPlanSlot,
+) -> bool:
+    """Updates a single slot inside the user's matching active plan record in DB."""
+    record = (
+        db.query(DietPlanRecord)
+        .filter(
+            DietPlanRecord.id == plan_id,
+            DietPlanRecord.user_id == user_id,
+            DietPlanRecord.is_active.is_(True),
+        )
+        .first()
+    )
+    if record is None:
+        return False
+
+    plan_data = dict(record.plan_json)
+    new_slots = []
+    replaced = False
+    for existing in plan_data.get("slots", []):
+        if existing.get("slot_id") == updated_slot.slot_id:
+            new_slots.append(updated_slot.model_dump())
+            replaced = True
+        else:
+            new_slots.append(dict(existing))
+    if not replaced:
+        return False
+
+    plan_data["slots"] = new_slots
+    record.plan_json = plan_data
+    db.add(record)
+    db.commit()
+    return True
+
+
+async def generate_daily_diet_plan(
+    *,
+    request_id: str,
+    target_kcal: Optional[float] = None,
+    style_note: Optional[str] = None,
+    gender: Optional[str] = None,
+    age: Optional[int] = None,
+    clinical_risks: Optional[Dict[str, bool]] = None,
+    user: Optional[User] = None,
+    db: Optional[Session] = None,
+) -> DietPlan:
+    profile = user.profile if user is not None else None
+    resolved_target = float(
+        target_kcal
+        or (profile.target_calories if profile and profile.target_calories else None)
+        or 2000.0
+    )
+    resolved_gender = gender or (profile.gender if profile else None)
+    resolved_age = age or (profile.age if profile else None)
+    resolved_risks = (
+        normalize_clinical_risks(clinical_risks)
+        if clinical_risks is not None
+        else extract_profile_risks(profile)
+    )
+    cleaned_style_note = style_note.strip() if style_note and style_note.strip() else None
+
+    preset = get_closest_preset(resolved_target)
+    preset_kcal = int(preset["kcal"])
+    calibrated_counts = _calibrate_exchange_counts(preset["exchange_counts"], preset_kcal)
+    meal_matrix = auto_distribute_exchanges(calibrated_counts)
+    base_slots = _build_base_slots(meal_matrix)
+
+    fallback = build_deterministic_menu_fallback(meal_matrix, clinical_risks=resolved_risks)
+    fallback_meals = fallback["meals"]
+    fallback_tips = _build_deterministic_tips(resolved_risks)
+    fallback_title = f"{preset_kcal} kcal Dengeli Günlük Beslenme Planı"
+    fallback_summary = _build_deterministic_summary(preset_kcal, resolved_risks, cleaned_style_note)
+
+    ai_payload = build_daily_plan_ai_payload(
+        request_id=request_id,
+        slots=base_slots,
+        target_kcal=resolved_target,
+        preset_kcal=preset_kcal,
+        gender=resolved_gender,
+        age=resolved_age,
+        clinical_risks=resolved_risks,
+        style_note=cleaned_style_note,
+    )
+
+    ai_available = False
+    model_name = DETERMINISTIC_MODEL
+    title = fallback_title
+    summary = fallback_summary
+    tips = list(fallback_tips)
+    instructions_by_slot: Dict[str, List[str]] = {
+        slot.slot_id: list(fallback_meals.get(slot.slot_id, [])) for slot in base_slots
+    }
+
+    try:
+        completion = await ai_client.request_chat_completion(ai_payload)
+        parsed = parse_daily_plan_ai_response(completion.text, base_slots)
+        if parsed is not None:
+            ai_available = True
+            model_name = completion.model
+            if parsed["title"]:
+                title = parsed["title"]
+            if parsed["summary"]:
+                summary = parsed["summary"]
+            if parsed["tips"]:
+                merged_tips = list(parsed["tips"])
+                for ft in fallback_tips:
+                    if len(merged_tips) >= 3:
+                        break
+                    if ft not in merged_tips:
+                        merged_tips.append(ft)
+                tips = merged_tips[:3]
+            for slot in base_slots:
+                ai_items = parsed["slots"].get(slot.slot_id) or []
+                if ai_items:
+                    instructions_by_slot[slot.slot_id] = ai_items
+        else:
+            logger.warning(
+                "Daily diet plan AI response was not valid JSON [%s]; using deterministic fallback.",
+                request_id,
+            )
+    except ai_client.AIServiceError as exc:
+        logger.warning("AI daily diet plan generation failed [%s]: %s", request_id, exc)
+
+    final_slots = [
+        slot.model_copy(update={"instructions": instructions_by_slot.get(slot.slot_id, [])})
+        for slot in base_slots
+    ]
+
+    plan = DietPlan(
+        id=str(uuid.uuid4()),
+        created_at=datetime.now(timezone.utc).isoformat(),
+        title=title,
+        target_kcal=round(resolved_target, 1),
+        preset_kcal=preset_kcal,
+        summary=summary,
+        tips=tips,
+        style_note=cleaned_style_note,
+        slots=final_slots,
+        ai_available=ai_available,
+        model=model_name,
+    )
+
+    if user is not None and db is not None:
+        save_active_diet_plan(db, user.id, plan)
+
+    return plan
+
+
+async def regenerate_diet_plan_slot(
+    *,
+    request_id: str,
+    plan: DietPlan,
+    slot_id: DietPlanSlotId,
+    style_note: Optional[str] = None,
+    user: Optional[User] = None,
+    db: Optional[Session] = None,
+) -> Optional[DietPlanSlot]:
+    target_slot = next((s for s in plan.slots if s.slot_id == slot_id), None)
+    if target_slot is None:
+        return None
+
+    profile = user.profile if user is not None else None
+    resolved_risks = extract_profile_risks(profile)
+
+    # Reconstruct the exact exchange matrix from the plan so exchanges stay 100% identical.
+    meal_matrix: Dict[str, Dict[str, float]] = {
+        s.slot_id: {ex.food_id: ex.portions for ex in s.exchanges} for s in plan.slots
+    }
+
+    note_parts: List[str] = []
+    if style_note and style_note.strip():
+        note_parts.append(style_note.strip())
+    elif plan.style_note and plan.style_note.strip():
+        note_parts.append(plan.style_note.strip())
+    if target_slot.instructions:
+        prev_joined = "; ".join(target_slot.instructions)
+        note_parts.append(
+            f"Önceki öneriden farklı, aynı değişim porsiyonlarına sahip yeni bir Türk mutfağı alternatifi üret (Önceki: {prev_joined})."
+        )
+    combined_note = " ".join(note_parts)[:500] if note_parts else None
+
+    ai_payload = build_menu_polish_payload(
+        request_id=request_id,
+        meal_matrix=meal_matrix,
+        target_kcal=plan.target_kcal,
+        gender=profile.gender if profile else None,
+        age=profile.age if profile else None,
+        clinical_risks=resolved_risks,
+        slot_id=slot_id,
+        custom_style_note=combined_note,
+    )
+
+    new_instructions: Optional[List[str]] = None
+    try:
+        completion = await ai_client.request_chat_completion(ai_payload)
+        parsed = parse_polished_menu_response(
+            completion.text,
+            meal_matrix=meal_matrix,
+            slot_id=slot_id,
+        )
+        if parsed is not None:
+            candidate = parsed["meals"].get(slot_id)
+            if isinstance(candidate, list) and (candidate or not target_slot.exchanges):
+                new_instructions = candidate
+    except ai_client.AIServiceError as exc:
+        logger.warning("AI slot regeneration failed [%s] for %s: %s", request_id, slot_id, exc)
+
+    if new_instructions is None:
+        new_instructions = _build_deterministic_slot_variant(
+            target_slot,
+            clinical_risks=resolved_risks,
+        )
+
+    # Preserve identical exchanges & macros; only instructions change.
+    updated_slot = target_slot.model_copy(update={"instructions": new_instructions})
+
+    if user is not None and db is not None:
+        update_active_diet_plan_slot(db, user.id, plan.id, updated_slot)
+
+    return updated_slot

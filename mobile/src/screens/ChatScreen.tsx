@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -20,6 +20,7 @@ import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { AppIcon } from '../components/common/AppIcon';
 import { useDietStore } from '../store/useDietStore';
 import { secureStorage } from '../services/secureStorage';
+import { getLocalIsoDate } from '../utils/dateUtils';
 import {
   apiService,
   isMedicalQuery,
@@ -41,6 +42,8 @@ export const ChatScreen: React.FC = () => {
   const updateMeal = useDietStore((state) => state.updateMeal);
   const getDailySummary = useDietStore((state) => state.getDailySummary);
   const useMockData = useDietStore((state) => state.useMockData);
+  const pendingChatPrompt = useDietStore((state) => state.pendingChatPrompt);
+  const setPendingChatPrompt = useDietStore((state) => state.setPendingChatPrompt);
 
   const theme = getThemeColors(isDarkMode);
   const styles = useMemo(() => createStyles(theme, isDarkMode), [theme, isDarkMode]);
@@ -128,8 +131,12 @@ export const ChatScreen: React.FC = () => {
   };
 
   // Build client-side user context payload for personalized dietary suggestions
-  const buildUserContext = (): UserDietContext => {
+  const buildUserContext = useCallback((): UserDietContext => {
     const summary = getDailySummary();
+    const { activeDietPlan, planCompletions } = useDietStore.getState();
+    const todayKey = getLocalIsoDate();
+    const todayDoneMap = planCompletions?.[todayKey] || {};
+
     return {
       targetCalories: userProfile.targetCalories,
       consumedCalories: summary.totalCalories,
@@ -147,8 +154,24 @@ export const ChatScreen: React.FC = () => {
       targetWeightKg: userProfile.targetWeightKg,
       bmr: userProfile.bmr,
       recentMealNames: todayMeals.slice(-5).map((m) => m.name),
+      ...(activeDietPlan
+        ? {
+            activePlan: {
+              title: activeDietPlan.title,
+              targetKcal: activeDietPlan.targetKcal,
+              slots: activeDietPlan.slots.map((slot) => ({
+                slotId: slot.slotId,
+                label: slot.label,
+                time: slot.time,
+                instructions: slot.instructions,
+                targetKcal: slot.targetKcal,
+                done: Boolean(todayDoneMap[slot.slotId]),
+              })),
+            },
+          }
+        : {}),
     };
-  };
+  }, [getDailySummary, userProfile, waterIntakeMl, todayMeals]);
 
   const handleClearHistory = () => {
     Alert.alert(
@@ -196,107 +219,121 @@ export const ChatScreen: React.FC = () => {
     }
   };
 
-  const handleSendMessage = (textToSend?: string) => {
-    const rawText = textToSend !== undefined ? textToSend : inputText;
-    const trimmed = rawText.trim();
-    if (!trimmed || isTyping) return;
+  const handleSendMessage = useCallback(
+    (textToSend?: string) => {
+      const rawText = textToSend !== undefined ? textToSend : inputText;
+      const trimmed = rawText.trim();
+      if (!trimmed || isTyping) return;
 
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      content: trimmed,
-      timestamp: getTimeString(),
-    };
+      const userMessage: ChatMessage = {
+        id: `user-${Date.now()}`,
+        sender: 'user',
+        content: trimmed,
+        timestamp: getTimeString(),
+      };
 
-    addChatMessage(userMessage);
-    if (textToSend === undefined) {
-      setInputText('');
-    }
-    setIsTyping(true);
+      addChatMessage(userMessage);
+      if (textToSend === undefined) {
+        setInputText('');
+      }
+      setIsTyping(true);
 
-    const clientContext = buildUserContext();
-    const useMock = useDietStore.getState().useMockData;
+      const clientContext = buildUserContext();
+      const useMock = useDietStore.getState().useMockData;
 
-    if (useMock) {
-      // Deterministic offline context-aware reply
-      setTimeout(() => {
-        const isMedical = isMedicalQuery(trimmed);
-        const replyText = isMedical
-          ? 'Sağlığınız her şeyden önemlidir. DietAI genel beslenme ve kalori rehberliği sunar; tıbbi tanı koyamaz ve ilaç tedavisi öneremez. Lütfen bu durumu mutlaka hekiminize veya uzman bir klinik diyetisyene danışınız.'
-          : generateContextualMockDietitianReply(trimmed, clientContext);
+      if (useMock) {
+        // Deterministic offline context-aware reply
+        setTimeout(() => {
+          const isMedical = isMedicalQuery(trimmed);
+          const replyText = isMedical
+            ? 'Sağlığınız her şeyden önemlidir. DietAI genel beslenme ve kalori rehberliği sunar; tıbbi tanı koyamaz ve ilaç tedavisi öneremez. Lütfen bu durumu mutlaka hekiminize veya uzman bir klinik diyetisyene danışınız.'
+            : generateContextualMockDietitianReply(trimmed, clientContext);
 
-        const assistantMessage: ChatMessage = {
-          id: `assistant-${Date.now()}`,
-          sender: 'assistant',
-          content: replyText,
-          timestamp: getTimeString(),
-          isMedicalWarning: isMedical,
-          safety_flag_triggered: isMedical,
-        };
+          const assistantMessage: ChatMessage = {
+            id: `assistant-${Date.now()}`,
+            sender: 'assistant',
+            content: replyText,
+            timestamp: getTimeString(),
+            isMedicalWarning: isMedical,
+            safety_flag_triggered: isMedical,
+          };
 
-        addChatMessage(assistantMessage);
-        setIsTyping(false);
-      }, 700);
-    } else {
-      // Live backend streaming integration (updates bubble token-by-token as LM Studio generates)
-      const streamMsgId = `assistant-${Date.now()}`;
-      let bubbleCreated = false;
-
-      apiService
-        .streamChatMessage(trimmed, clientContext, (accumulatedText) => {
-          if (!bubbleCreated) {
-            bubbleCreated = true;
-            addChatMessage({
-              id: streamMsgId,
-              sender: 'assistant',
-              content: accumulatedText,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, { content: accumulatedText });
-          }
-        })
-        .then((liveMessage) => {
-          const isWarning = Boolean(
-            liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
-          );
-          if (!bubbleCreated) {
-            addChatMessage({
-              ...liveMessage,
-              isMedicalWarning: isWarning,
-              safety_flag_triggered: isWarning,
-              suggestedMeal: liveMessage.suggestedMeal,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, {
-              content: liveMessage.content,
-              isMedicalWarning: isWarning,
-              safety_flag_triggered: isWarning,
-              suggestedMeal: liveMessage.suggestedMeal,
-              timestamp: getTimeString(),
-            });
-          }
-        })
-        .catch(() => {
-          const errorText =
-            '⚠️ Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.';
-          if (!bubbleCreated) {
-            addChatMessage({
-              id: streamMsgId,
-              sender: 'assistant',
-              content: errorText,
-              timestamp: getTimeString(),
-            });
-          } else {
-            updateChatMessage(streamMsgId, { content: errorText });
-          }
-        })
-        .finally(() => {
+          addChatMessage(assistantMessage);
           setIsTyping(false);
-        });
-    }
-  };
+        }, 700);
+      } else {
+        // Live backend streaming integration (updates bubble token-by-token as LM Studio generates)
+        const streamMsgId = `assistant-${Date.now()}`;
+        let bubbleCreated = false;
+
+        apiService
+          .streamChatMessage(trimmed, clientContext, (accumulatedText) => {
+            if (!bubbleCreated) {
+              bubbleCreated = true;
+              addChatMessage({
+                id: streamMsgId,
+                sender: 'assistant',
+                content: accumulatedText,
+                timestamp: getTimeString(),
+              });
+            } else {
+              updateChatMessage(streamMsgId, { content: accumulatedText });
+            }
+          })
+          .then((liveMessage) => {
+            const isWarning = Boolean(
+              liveMessage.isMedicalWarning || liveMessage.safety_flag_triggered
+            );
+            if (!bubbleCreated) {
+              addChatMessage({
+                ...liveMessage,
+                isMedicalWarning: isWarning,
+                safety_flag_triggered: isWarning,
+                suggestedMeal: liveMessage.suggestedMeal,
+                timestamp: getTimeString(),
+              });
+            } else {
+              updateChatMessage(streamMsgId, {
+                content: liveMessage.content,
+                isMedicalWarning: isWarning,
+                safety_flag_triggered: isWarning,
+                suggestedMeal: liveMessage.suggestedMeal,
+                timestamp: getTimeString(),
+              });
+            }
+          })
+          .catch(() => {
+            const errorText =
+              '⚠️ Sunucuya şu anda ulaşılamadı. Bağlantınızı kontrol edip mesajınızı tekrar gönderin.';
+            if (!bubbleCreated) {
+              addChatMessage({
+                id: streamMsgId,
+                sender: 'assistant',
+                content: errorText,
+                timestamp: getTimeString(),
+              });
+            } else {
+              updateChatMessage(streamMsgId, { content: errorText });
+            }
+          })
+          .finally(() => {
+            setIsTyping(false);
+          });
+      }
+    },
+    [inputText, isTyping, addChatMessage, updateChatMessage, buildUserContext]
+  );
+
+  // Consume pendingChatPrompt from Dashboard/Plan handoff: send immediately and clear
+  useEffect(() => {
+    if (!pendingChatPrompt || !pendingChatPrompt.trim() || isTyping) return;
+    const promptToRun = pendingChatPrompt.trim();
+    const timer = setTimeout(() => {
+      setPendingChatPrompt(null);
+      handleSendMessage(promptToRun);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [pendingChatPrompt, isTyping, setPendingChatPrompt, handleSendMessage]);
 
   return (
     <View

@@ -227,6 +227,67 @@ export interface MealPlanDay {
   targetCalories: number;
 }
 
+export interface DietPlanExchange {
+  food_id: string;
+  label: string;
+  portions: number;
+}
+
+export interface DietPlanSlot {
+  slot_id: MealSlotId;
+  label: string;
+  time: string;
+  target_kcal: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  exchanges: DietPlanExchange[];
+  instructions: string[];
+}
+
+export interface DietPlan {
+  id: string;
+  created_at: string;
+  title: string;
+  target_kcal: number;
+  preset_kcal: number;
+  summary: string;
+  tips: string[];
+  style_note?: string | null;
+  slots: DietPlanSlot[];
+  ai_available: boolean;
+  model: string;
+}
+
+export interface DietPlanGenerateRequest {
+  target_kcal?: number;
+  style_note?: string;
+  gender?: 'male' | 'female';
+  age?: number;
+  clinical_risks?: Record<string, boolean>;
+}
+
+export interface DietPlanRegenerateSlotRequest {
+  plan: DietPlan;
+  slot_id: MealSlotId;
+  style_note?: string;
+}
+
+export interface ActivePlanChatSlot {
+  slotId: MealSlotId;
+  label: string;
+  time: string;
+  instructions: string[];
+  targetKcal: number;
+  done: boolean;
+}
+
+export interface ActivePlanChatContext {
+  title: string;
+  targetKcal: number;
+  slots: ActivePlanChatSlot[];
+}
+
 export interface NutritionalInfo {
   calories: number;
   proteinGrams: number;
@@ -285,6 +346,7 @@ export interface UserDietContext {
   targetWeightKg?: number;
   bmr: number;
   recentMealNames?: string[];
+  activePlan?: ActivePlanChatContext;
 }
 
 export interface SuggestedMeal {

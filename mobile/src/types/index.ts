@@ -222,6 +222,61 @@ export interface UserProfile {
   mainObstacles?: string[];
 }
 
+export type DietPlanSlotId =
+  | 'breakfast'
+  | 'snack1'
+  | 'lunch'
+  | 'snack2'
+  | 'dinner'
+  | 'snack3';
+
+export interface DietPlanExchange {
+  foodId: string;
+  label: string;
+  portions: number;
+}
+
+export interface DietPlanSlot {
+  slotId: DietPlanSlotId;
+  label: string;
+  time: string;
+  targetKcal: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  exchanges: DietPlanExchange[];
+  instructions: string[];
+}
+
+export interface DietPlan {
+  id: string;
+  createdAt: string;
+  title: string;
+  targetKcal: number;
+  presetKcal: number;
+  summary: string;
+  tips: string[];
+  styleNote?: string | null;
+  slots: DietPlanSlot[];
+  aiAvailable: boolean;
+  model: string;
+}
+
+export interface ActivePlanChatContextSlot {
+  slotId: DietPlanSlotId;
+  label: string;
+  time: string;
+  instructions: string[];
+  targetKcal: number;
+  done: boolean;
+}
+
+export interface ActivePlanChatContext {
+  title: string;
+  targetKcal: number;
+  slots: ActivePlanChatContextSlot[];
+}
+
 export interface UserDietContext {
   targetCalories: number;
   consumedCalories: number;
@@ -239,6 +294,7 @@ export interface UserDietContext {
   targetWeightKg?: number;
   bmr: number;
   recentMealNames?: string[];
+  activePlan?: ActivePlanChatContext;
 }
 
 export interface ChatMessage {

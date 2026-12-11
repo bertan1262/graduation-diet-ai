@@ -1072,6 +1072,126 @@
         }
       }
     },
+    "/api/v1/diet-plan/generate": {
+      "post": {
+        "tags": [
+          "Diet Plan"
+        ],
+        "summary": "Generate Diet Plan Endpoint",
+        "description": "Generates a clinical 6-slot daily diet plan anchored to Turkish Food Exchange presets.\nUses a single AI call for natural Turkish household-measure instructions, title, summary,\nand 3 tips, falling back deterministically if the AI service is offline or returns invalid JSON.\nPersists as the active plan when the caller is authenticated.",
+        "operationId": "generate_diet_plan_endpoint_api_v1_diet_plan_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DietPlanGenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DietPlan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diet-plan/active": {
+      "get": {
+        "tags": [
+          "Diet Plan"
+        ],
+        "summary": "Get Active Diet Plan Endpoint",
+        "description": "Returns the authenticated user's currently active daily diet plan (404 if none).",
+        "operationId": "get_active_diet_plan_endpoint_api_v1_diet_plan_active_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DietPlan"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diet-plan/regenerate-slot": {
+      "post": {
+        "tags": [
+          "Diet Plan"
+        ],
+        "summary": "Regenerate Slot Endpoint",
+        "description": "Regenerates natural Turkish meal instructions for a single slot while keeping\nits food exchanges and macro targets identical. Updates the saved active plan\nin PostgreSQL when authenticated and `plan.id` matches the active plan.",
+        "operationId": "regenerate_slot_endpoint_api_v1_diet_plan_regenerate_slot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DietPlanRegenerateSlotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DietPlanSlot"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/": {
       "get": {
         "summary": "Root",
@@ -1091,6 +1211,73 @@
   },
   "components": {
     "schemas": {
+      "ActivePlanContext": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "targetKcal": {
+            "type": "number",
+            "title": "Targetkcal"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/ActivePlanSlotContext"
+            },
+            "type": "array",
+            "title": "Slots"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "targetKcal"
+        ],
+        "title": "ActivePlanContext",
+        "description": "Active daily diet plan summary sent alongside chat messages."
+      },
+      "ActivePlanSlotContext": {
+        "properties": {
+          "slotId": {
+            "type": "string",
+            "title": "Slotid"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "time": {
+            "type": "string",
+            "title": "Time"
+          },
+          "instructions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instructions"
+          },
+          "targetKcal": {
+            "type": "number",
+            "title": "Targetkcal"
+          },
+          "done": {
+            "type": "boolean",
+            "title": "Done",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "slotId",
+          "label",
+          "time",
+          "targetKcal"
+        ],
+        "title": "ActivePlanSlotContext",
+        "description": "Single meal slot snapshot from the user's active daily diet plan."
+      },
       "BMRCalculationRequest": {
         "properties": {
           "weight_kg": {
@@ -1782,6 +1969,287 @@
           "fat"
         ],
         "title": "CustomFoodMacro"
+      },
+      "DietPlan": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "target_kcal": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Target Kcal"
+          },
+          "preset_kcal": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Preset Kcal"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "tips": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tips"
+          },
+          "style_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Note"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/DietPlanSlot"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 6,
+            "title": "Slots"
+          },
+          "ai_available": {
+            "type": "boolean",
+            "title": "Ai Available"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "title",
+          "target_kcal",
+          "preset_kcal",
+          "summary",
+          "slots",
+          "ai_available",
+          "model"
+        ],
+        "title": "DietPlan"
+      },
+      "DietPlanExchange": {
+        "properties": {
+          "food_id": {
+            "type": "string",
+            "title": "Food Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "portions": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Portions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "food_id",
+          "label",
+          "portions"
+        ],
+        "title": "DietPlanExchange"
+      },
+      "DietPlanGenerateRequest": {
+        "properties": {
+          "target_kcal": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kcal"
+          },
+          "style_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Note"
+          },
+          "gender": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "male",
+                  "female"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gender"
+          },
+          "age": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 120.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age"
+          },
+          "clinical_risks": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clinical Risks"
+          }
+        },
+        "type": "object",
+        "title": "DietPlanGenerateRequest"
+      },
+      "DietPlanRegenerateSlotRequest": {
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/DietPlan"
+          },
+          "slot_id": {
+            "type": "string",
+            "enum": [
+              "breakfast",
+              "snack1",
+              "lunch",
+              "snack2",
+              "dinner",
+              "snack3"
+            ],
+            "title": "Slot Id"
+          },
+          "style_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan",
+          "slot_id"
+        ],
+        "title": "DietPlanRegenerateSlotRequest"
+      },
+      "DietPlanSlot": {
+        "properties": {
+          "slot_id": {
+            "type": "string",
+            "enum": [
+              "breakfast",
+              "snack1",
+              "lunch",
+              "snack2",
+              "dinner",
+              "snack3"
+            ],
+            "title": "Slot Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "time": {
+            "type": "string",
+            "title": "Time"
+          },
+          "target_kcal": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Target Kcal"
+          },
+          "protein_g": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Protein G"
+          },
+          "carbs_g": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Carbs G"
+          },
+          "fat_g": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Fat G"
+          },
+          "exchanges": {
+            "items": {
+              "$ref": "#/components/schemas/DietPlanExchange"
+            },
+            "type": "array",
+            "title": "Exchanges"
+          },
+          "instructions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instructions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot_id",
+          "label",
+          "time",
+          "target_kcal",
+          "protein_g",
+          "carbs_g",
+          "fat_g"
+        ],
+        "title": "DietPlanSlot"
       },
       "ExchangeCalculationRequest": {
         "properties": {
@@ -3870,6 +4338,16 @@
               }
             ],
             "title": "Recentmealnames"
+          },
+          "activePlan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivePlanContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

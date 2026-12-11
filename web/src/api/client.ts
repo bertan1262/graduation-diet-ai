@@ -5,6 +5,10 @@ import type {
   ChatHistoryResponse,
   ChatResponse,
   ClinicalRisksPayload,
+  DietPlan,
+  DietPlanGenerateRequest,
+  DietPlanRegenerateSlotRequest,
+  DietPlanSlot,
   ExchangeCalculationResponse,
   ExtractProfileResponse,
   FoodSearchResponse,
@@ -153,7 +157,9 @@ async function rawRequest<T>(
       parsed && typeof parsed === 'object' && 'detail' in parsed
         ? String((parsed as { detail: unknown }).detail)
         : `HTTP ${res.status}`;
-    throw new Error(detail);
+    const apiErr = new Error(detail) as Error & { status?: number };
+    apiErr.status = res.status;
+    throw apiErr;
   }
 
   return parsed as T;
@@ -248,6 +254,24 @@ export const api = {
   }) => rawRequest<MealDistributionResponse>('POST', '/nutrition/distribute-meals', payload),
 
   getMealPlan: () => rawRequest<MealPlanDay[]>('GET', '/nutrition/meal-plan'),
+
+  generateDietPlan: (payload: DietPlanGenerateRequest = {}) =>
+    rawRequest<DietPlan>('POST', '/diet-plan/generate', payload),
+
+  getActiveDietPlan: async (): Promise<DietPlan | null> => {
+    if (!getAccessToken()) return null;
+    try {
+      return await rawRequest<DietPlan>('GET', '/diet-plan/active');
+    } catch (err) {
+      if (err && typeof err === 'object' && 'status' in err && (err as { status?: number }).status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
+
+  regenerateDietPlanSlot: (payload: DietPlanRegenerateSlotRequest) =>
+    rawRequest<DietPlanSlot>('POST', '/diet-plan/regenerate-slot', payload),
 
   analyzePhoto: (payload: { image_base64: string; meal_type?: 'breakfast' | 'lunch' | 'dinner' | 'snack' }) =>
     rawRequest<RecognitionResponse>('POST', '/nutrition/analyze-photo', payload),
